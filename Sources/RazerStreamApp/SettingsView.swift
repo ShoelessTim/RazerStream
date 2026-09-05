@@ -46,7 +46,11 @@ struct SettingsView: View {
         TabView {
             general.tabItem { Label("General", systemImage: "gearshape") }
             device.tabItem { Label("Device", systemImage: "rectangle.grid.3x2") }
-            haptics.tabItem { Label("Haptics", systemImage: "waveform") }
+            // The Stream Controller X has no haptic motor; it never answers
+            // the vibrate command, so the tab would be dead controls.
+            if deviceManager.layout.hasHaptics {
+                haptics.tabItem { Label("Haptics", systemImage: "waveform") }
+            }
             apps.tabItem { Label("Apps", systemImage: "square.stack.3d.up") }
             icons.tabItem { Label("Icons", systemImage: "photo.on.rectangle.angled") }
             history.tabItem { Label("History", systemImage: "clock.arrow.circlepath") }
@@ -107,6 +111,13 @@ struct SettingsView: View {
                       systemImage: deviceManager.connected ? "circle.fill" : "circle")
                     .foregroundStyle(deviceManager.connected ? .green : .secondary)
             }
+            if let issue = deviceManager.connectionIssue {
+                Label(issue, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .font(.caption)
+            }
+            LabeledContent("Model", value: deviceManager.model?.name
+                ?? "\(deviceManager.layout.name) (not connected)")
             LabeledContent("Firmware", value: deviceManager.firmware)
             LabeledContent("Serial", value: deviceManager.serial)
 
@@ -122,22 +133,24 @@ struct SettingsView: View {
                 }
             }
 
-            Section {
-                HStack {
-                    Image(systemName: "circle.dotted")
-                    Slider(value: $ledBrightness, in: 0...10, step: 1)
-                    Image(systemName: "circle.fill")
+            if deviceManager.layout.hasButtonLEDs {
+                Section {
+                    HStack {
+                        Image(systemName: "circle.dotted")
+                        Slider(value: $ledBrightness, in: 0...10, step: 1)
+                        Image(systemName: "circle.fill")
+                    }
+                    .onChange(of: ledBrightness) { _, v in
+                        store.updateActive { $0.ledBrightness = UInt8(v) }
+                        deviceManager.pushBrightness()
+                    }
+                } header: {
+                    Text("Button LEDs")
+                } footer: {
+                    Text("Also assignable to a knob (Rotation > Button LED Brightness). The status light isn't affected either way.")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
                 }
-                .onChange(of: ledBrightness) { _, v in
-                    store.updateActive { $0.ledBrightness = UInt8(v) }
-                    deviceManager.pushBrightness()
-                }
-            } header: {
-                Text("Button LEDs")
-            } footer: {
-                Text("Also assignable to a knob (Rotation > Button LED Brightness). The status light isn't affected either way.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
 
             Section {

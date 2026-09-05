@@ -27,11 +27,13 @@ enum HapticFeedback {
     }
 
     /// Fire the vibrate command if haptics are turned on; a no-op with no
-    /// device connected. Called on physical presses (button, knob, tile
-    /// touch), not on release or rotation, so it reads as a discrete tap
-    /// confirmation rather than constant buzzing.
-    static func trigger(on device: RazerStreamDevice?) {
-        guard isEnabled, let device else { return }
+    /// device connected, or on a deck without a haptic motor (the Stream
+    /// Controller X has none and simply never answers the command). Called on
+    /// physical presses (button, knob, tile press), not on release or
+    /// rotation, so it reads as a discrete tap confirmation rather than
+    /// constant buzzing.
+    static func trigger(on device: RazerStreamDevice?, model: DeviceModel? = nil) {
+        guard isEnabled, let device, (model ?? device.model).hasHaptics else { return }
         try? device.send(.vibrate(pattern))
     }
 }

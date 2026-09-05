@@ -12,16 +12,16 @@ enum TileRenderer {
     /// A vivid 90x90 test tile; per-index it draws gradients, crosshairs,
     /// corner markers, and the tile number so orientation, color depth, and
     /// edge alignment are all verifiable at a glance.
-    static func renderTestTile(index: Int) -> Data {
-        let size = RazerStreamController.buttonSize
-        guard let ctx = makeContext(width: size, height: size) else {
-            return Data(count: size * size * 2)
+    static func renderTestTile(index: Int, width: Int, height: Int, of total: Int) -> Data {
+        let size = width
+        guard let ctx = makeContext(width: width, height: height) else {
+            return Data(count: width * height * 2)
         }
         let s = CGFloat(size)
 
         // Background; each tile a different vivid hue so a wrong-position push
         // is obvious
-        let hue = CGFloat(index) / 12.0
+        let hue = CGFloat(index) / CGFloat(max(total, 1))
         ctx.setFillColor(NSColor(hue: hue, saturation: 0.85, brightness: 0.9, alpha: 1).cgColor)
         ctx.fill(CGRect(x: 0, y: 0, width: s, height: s))
 
@@ -69,12 +69,11 @@ enum TileRenderer {
         // Tile number, centered
         drawText("\(index)", in: ctx, canvas: size, fontSize: 22, yOffset: nil)
 
-        return rgb565(from: ctx, width: size, height: size)
+        return rgb565(from: ctx, width: width, height: height)
     }
 
-    /// A 60x90 knob-strip test card; hue block plus its index.
-    static func renderKnobTestZone(index: Int) -> Data {
-        let w = 60, h = 90
+    /// A knob-strip test card; hue block plus its index.
+    static func renderKnobTestZone(index: Int, width w: Int, height h: Int) -> Data {
         guard let ctx = makeContext(width: w, height: h) else {
             return Data(count: w * h * 2)
         }
@@ -87,73 +86,148 @@ enum TileRenderer {
         return rgb565(from: ctx, width: w, height: h)
     }
 
-    // MARK: - Tiles (90×90)
+    // MARK: - Tiles (square, side length set by the deck)
 
-    static func render(_ tile: TileConfig, toggledOn: Bool = false) -> Data {
-        let size = RazerStreamController.buttonSize
-        guard let ctx = makeContext(width: size, height: size) else {
-            return Data(count: size * size * 2)
+    /// Tile cells are not square on every deck (the Stream Controller X uses
+    /// 96x90), so width and height are passed separately. `canvas:` arguments
+    /// below take the width, which is what the centred content is sized
+    /// against; anything positioned vertically uses `height`.
+    static func render(_ tile: TileConfig, width: Int, height: Int,
+                       safeInset: Int = 0, iconInset: Int = 18,
+                       labelBand: Int = 0, offsetY: Int = 0,
+                       toggledOn: Bool = false) -> Data {
+        guard let ctx = makeContext(width: width, height: height) else {
+            return Data(count: width * height * 2)
         }
+        draw(tile, in: ctx, width: width, height: height,
+             safeInset: safeInset, iconInset: iconInset, labelBand: labelBand,
+             offsetY: offsetY, toggledOn: toggledOn)
+        return rgb565(from: ctx, width: width, height: height)
+    }
+
+    /// Draws a tile into `ctx`. Shared by the device encoder and the on-screen
+    /// preview so the two can never disagree about layout.
+    private static func draw(_ tile: TileConfig, in ctx: CGContext,
+                             width: Int, height: Int,
+                             safeInset: Int, iconInset: Int = 18,
+                             labelBand bandHeight: Int = 0,
+                             offsetY: Int = 0, toggledOn: Bool) {
+        let size = width
 
         ctx.setFillColor(color(fromHex: tile.colorHex))
-        ctx.fill(CGRect(x: 0, y: 0, width: size, height: size))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+
+        // Background covers the whole cell; everything after this is nudged up
+        // into the part of the cell the keycap actually shows. CG's y grows
+        // upward, so a positive offset moves content up.
+        ctx.translateBy(x: 0, y: CGFloat(offsetY))
 
         // Live content replaces the label/icon entirely; the background
         // color and toggle ring above/below still apply
         if tile.liveContent == .clock {
-            drawClockFace(in: ctx, canvas: size)
-            return rgb565(from: ctx, width: size, height: size)
+            drawClockFace(in: ctx, canvas: size, height: height)
+            return
         } else if tile.liveContent == .systemMeter {
-            drawSystemMeter(in: ctx, canvas: size)
-            return rgb565(from: ctx, width: size, height: size)
+            drawSystemMeter(in: ctx, canvas: size, height: height)
+            return
         } else if tile.liveContent == .diskSpace {
-            drawDiskSpace(in: ctx, canvas: size, volumePath: tile.diskSpaceVolume)
-            return rgb565(from: ctx, width: size, height: size)
+            drawDiskSpace(in: ctx, canvas: size, height: height, volumePath: tile.diskSpaceVolume)
+            return
         }
 
         // Toggles that are ON use the alternate icon when set
         let effectiveSymbol = (toggledOn && tile.altSymbol != nil) ? tile.altSymbol : tile.sfSymbol
 
-        // Custom image beats SF symbol; both centered. Tinted images (mono
-        // SVG pack icons) render white with symbol-style insets.
+        // Lay the icon and label out inside the visible window, rather than
+        // centring the icon on the whole cell and leaving the label whatever
+        // is underneath it. On a keycap deck that leftover sits under the rim,
+        // so the label read as clipped even though it was being drawn.
+        let hasIcon = tile.imagePath != nil || effectiveSymbol != nil
+        let hasLabel = !tile.label.isEmpty
+        let safe = CGFloat(safeInset)
+        let labelBottom = safe + 6                                  // CG y, bottom-up
+        let labelBand: CGFloat = (hasLabel && hasIcon) ? CGFloat(bandHeight) : 0
+
+        // The icon takes the safe area above the label.
+        // With no reserved band (the original deck) this is simply the cell
+        // inset all round, which is what that deck has always drawn.
+        let iconRect = labelBand > 0
+            ? CGRect(x: safe, y: labelBottom + labelBand,
+                     width: CGFloat(width) - safe * 2,
+                     height: CGFloat(height) - safe - (labelBottom + labelBand))
+                .insetBy(dx: CGFloat(iconInset), dy: 3)
+            : CGRect(x: 0, y: 0, width: CGFloat(width), height: CGFloat(height))
+                .insetBy(dx: CGFloat(iconInset) + safe, dy: CGFloat(iconInset) + safe)
+
         if let stored = tile.imagePath,
            let path = IconPath.resolved(stored),
            let nsImage = NSImage(contentsOfFile: path) {
             if tile.iconTint {
                 if let cgImage = tintedWhite(nsImage)?
                     .cgImage(forProposedRect: nil, context: nil, hints: nil) {
-                    drawFitted(cgImage, in: ctx, canvas: size, inset: 18)
+                    drawFitted(cgImage, in: ctx, rect: iconRect)
                 }
             } else if let cgImage = normalizedImage(nsImage).cgImage(forProposedRect: nil, context: nil, hints: nil) {
-                drawFitted(cgImage, in: ctx, canvas: size, inset: 0)
+                // Photographic tiles are meant to bleed, so only the rim margin.
+                drawFitted(cgImage, in: ctx, rect: CGRect(
+                    x: safe, y: safe,
+                    width: CGFloat(width) - safe * 2,
+                    height: CGFloat(height) - safe * 2))
             }
         } else if let symbol = effectiveSymbol,
                   let cgImage = symbolImage(symbol, pointSize: 44) {
-            drawFitted(cgImage, in: ctx, canvas: size, inset: 18)
+            drawFitted(cgImage, in: ctx, rect: iconRect)
         }
 
-        if !tile.label.isEmpty {
-            // Label sits at the bottom when there's an icon, centered otherwise
-            let hasIcon = tile.imagePath != nil || effectiveSymbol != nil
-            drawText(tile.label, in: ctx, canvas: size,
+        if hasLabel {
+            drawText(tile.label, in: ctx, canvas: size, height: height,
                      fontSize: hasIcon ? 12 : 16,
-                     yOffset: hasIcon ? 6 : nil)
+                     yOffset: hasIcon ? labelBottom : nil)
         }
 
         // ON-state ring for toggle tiles
         if toggledOn {
             ctx.setStrokeColor(CGColor(red: 1, green: 1, blue: 1, alpha: 0.9))
             ctx.setLineWidth(4)
-            ctx.stroke(CGRect(x: 2, y: 2, width: size - 4, height: size - 4))
+            let r = CGFloat(safeInset) + 2
+            ctx.stroke(CGRect(x: r, y: r,
+                              width: CGFloat(width) - r * 2,
+                              height: CGFloat(height) - r * 2))
         }
 
-        return rgb565(from: ctx, width: size, height: size)
     }
 
-    // MARK: - Knob zones (60×90)
+    // MARK: - Preview
 
-    static func renderKnobZone(_ knob: KnobConfig, index: Int) -> Data {
-        let w = 60, h = 90
+    /// The same tile, as an image for the on-screen mirror.
+    ///
+    /// The window used to draw its own SwiftUI approximation of a tile, which
+    /// meant two independent implementations of the same layout: they drifted,
+    /// and the mirror stopped matching the deck (labels centred on screen but
+    /// at the bottom on the hardware). Rendering the preview through this same
+    /// function makes that class of mismatch impossible — whatever the deck
+    /// shows is what the window shows.
+    static func previewImage(_ tile: TileConfig, model: DeviceModel,
+                             toggledOn: Bool = false) -> NSImage? {
+        guard let ctx = makeContext(width: model.tileWidth, height: model.tileHeight) else {
+            return nil
+        }
+        // Deliberately no contentOffsetY here. That offset compensates for the
+        // keycap aperture sitting off-centre over its cell — a property of the
+        // hardware, not of the layout. The window has no keycap, so applying
+        // it here would shift the mirror too and the two would still disagree;
+        // the point is that the deck matches the window, not both drifting.
+        draw(tile, in: ctx, width: model.tileWidth, height: model.tileHeight,
+             safeInset: model.contentInset, iconInset: model.iconInset,
+             labelBand: model.labelBandHeight, offsetY: 0, toggledOn: toggledOn)
+        guard let cg = ctx.makeImage() else { return nil }
+        return NSImage(cgImage: cg, size: NSSize(width: model.tileWidth,
+                                                 height: model.tileHeight))
+    }
+
+    // MARK: - Knob zones (size set by the deck's knob strip)
+
+    static func renderKnobZone(_ knob: KnobConfig, index: Int, width w: Int, height h: Int) -> Data {
         guard let ctx = makeContext(width: w, height: h) else {
             return Data(count: w * h * 2)
         }
@@ -299,16 +373,17 @@ enum TileRenderer {
 
     /// Draws the current time large, centered, with the weekday and day
     /// underneath; used for tiles with liveContent set to .clock.
-    private static func drawClockFace(in ctx: CGContext, canvas: Int) {
+    private static func drawClockFace(in ctx: CGContext, canvas: Int, height: Int) {
         let now = Date()
-        drawText(clockTimeFormatter.string(from: now), in: ctx, canvas: canvas,
-                 fontSize: 22, yOffset: CGFloat(canvas) * 0.42)
-        drawText(clockDateFormatter.string(from: now), in: ctx, canvas: canvas,
-                 fontSize: 12, yOffset: CGFloat(canvas) * 0.20)
+        let h = CGFloat(height)
+        drawText(clockTimeFormatter.string(from: now), in: ctx, canvas: canvas, height: height,
+                 fontSize: 22, yOffset: h * 0.42)
+        drawText(clockDateFormatter.string(from: now), in: ctx, canvas: canvas, height: height,
+                 fontSize: 12, yOffset: h * 0.20)
     }
 
     /// Two labeled usage bars (CPU above RAM), sized for a 90x90 tile.
-    private static func drawSystemMeter(in ctx: CGContext, canvas: Int) {
+    private static func drawSystemMeter(in ctx: CGContext, canvas: Int, height: Int) {
         let cpu = SystemMeter.cpuUsage()
         let ram = SystemMeter.memoryUsage()
         let s = CGFloat(canvas)
@@ -316,11 +391,14 @@ enum TileRenderer {
         let barX = (s - barWidth) / 2
         let barHeight: CGFloat = 12
 
-        drawText("CPU \(Int(cpu * 100))%", in: ctx, canvas: canvas, fontSize: 11, yOffset: s * 0.62)
-        drawMeterBar(fraction: cpu, in: ctx, x: barX, y: s * 0.50, width: barWidth, height: barHeight)
+        let h = CGFloat(height)
+        drawText("CPU \(Int(cpu * 100))%", in: ctx, canvas: canvas, height: height,
+                 fontSize: 11, yOffset: h * 0.62)
+        drawMeterBar(fraction: cpu, in: ctx, x: barX, y: h * 0.50, width: barWidth, height: barHeight)
 
-        drawText("RAM \(Int(ram * 100))%", in: ctx, canvas: canvas, fontSize: 11, yOffset: s * 0.28)
-        drawMeterBar(fraction: ram, in: ctx, x: barX, y: s * 0.16, width: barWidth, height: barHeight)
+        drawText("RAM \(Int(ram * 100))%", in: ctx, canvas: canvas, height: height,
+                 fontSize: 11, yOffset: h * 0.28)
+        drawMeterBar(fraction: ram, in: ctx, x: barX, y: h * 0.16, width: barWidth, height: barHeight)
     }
 
     /// Two small pie charts, sized for the 60-wide knob strip: CPU above,
@@ -369,19 +447,20 @@ enum TileRenderer {
     /// when space is running low, same danger convention as the CPU/RAM
     /// bars) plus the actual free amount as text, since "how much is free"
     /// is what was actually asked for, not just a percentage.
-    private static func drawDiskSpace(in ctx: CGContext, canvas: Int, volumePath: String) {
+    private static func drawDiskSpace(in ctx: CGContext, canvas: Int, height: Int, volumePath: String) {
         let s = CGFloat(canvas)
+        let h = CGFloat(height)
         guard let reading = DiskSpaceMeter.reading(forVolumeAt: volumePath) else {
-            drawText("No Data", in: ctx, canvas: canvas, fontSize: 12, yOffset: nil)
+            drawText("No Data", in: ctx, canvas: canvas, height: height, fontSize: 12, yOffset: nil)
             return
         }
         let barWidth = s - 24
         let barX = (s - barWidth) / 2
 
-        drawText("DISK", in: ctx, canvas: canvas, fontSize: 11, yOffset: s * 0.62)
-        drawMeterBar(fraction: reading.usedFraction, in: ctx, x: barX, y: s * 0.50, width: barWidth, height: 12)
-        drawText(DiskSpaceMeter.formattedFree(reading.freeBytes), in: ctx, canvas: canvas,
-                  fontSize: 11, yOffset: s * 0.28)
+        drawText("DISK", in: ctx, canvas: canvas, height: height, fontSize: 11, yOffset: h * 0.62)
+        drawMeterBar(fraction: reading.usedFraction, in: ctx, x: barX, y: h * 0.50, width: barWidth, height: 12)
+        drawText(DiskSpaceMeter.formattedFree(reading.freeBytes), in: ctx, canvas: canvas, height: height,
+                  fontSize: 11, yOffset: h * 0.28)
     }
 
     /// A pie chart (used fraction) above the free-space amount, sized for
@@ -411,14 +490,31 @@ enum TileRenderer {
         ctx.stroke(track)
     }
 
-    private static func drawFitted(_ image: CGImage, in ctx: CGContext, canvas: Int, inset: CGFloat) {
-        let avail = CGFloat(canvas) - inset * 2
+    /// Fits `image` inside `rect`, preserving aspect ratio and centring on
+    /// both axes.
+    private static func drawFitted(_ image: CGImage, in ctx: CGContext, rect: CGRect) {
+        guard rect.width > 0, rect.height > 0 else { return }
         let iw = CGFloat(image.width), ih = CGFloat(image.height)
-        let scale = min(avail / iw, avail / ih)
+        let scale = min(rect.width / iw, rect.height / ih)
         let w = iw * scale, h = ih * scale
         ctx.interpolationQuality = .high
-        ctx.draw(image, in: CGRect(x: (CGFloat(canvas) - w) / 2,
-                                   y: (CGFloat(canvas) - h) / 2,
+        ctx.draw(image, in: CGRect(x: rect.midX - w / 2, y: rect.midY - h / 2,
+                                   width: w, height: h))
+    }
+
+    private static func drawFitted(_ image: CGImage, in ctx: CGContext,
+                                   width: Int, height: Int, inset: CGFloat) {
+        // Fit inside the cell on both axes. Using one dimension for both would
+        // overflow the short side on a non-square cell, which is what pushed
+        // the icon off the bottom of the Stream Controller X's 96x90 keys.
+        let availW = CGFloat(width) - inset * 2
+        let availH = CGFloat(height) - inset * 2
+        let iw = CGFloat(image.width), ih = CGFloat(image.height)
+        let scale = min(availW / iw, availH / ih)
+        let w = iw * scale, h = ih * scale
+        ctx.interpolationQuality = .high
+        ctx.draw(image, in: CGRect(x: (CGFloat(width) - w) / 2,
+                                   y: (CGFloat(height) - h) / 2,
                                    width: w, height: h))
     }
 

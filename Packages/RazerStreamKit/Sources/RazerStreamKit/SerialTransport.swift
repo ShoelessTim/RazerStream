@@ -59,12 +59,15 @@ public final class SerialTransport {
         public let product: String?
         public let manufacturer: String?
 
-        /// True when this is a device the app already supports.
-        public var isKnown: Bool {
-            vendorID == RazerStreamController.vendorID
-                && (productID == RazerStreamController.productID
-                    || productID == RazerStreamController.productIDX)
+        /// The deck this is, when it is one the app can drive.
+        public var model: DeviceModel? {
+            guard vendorID == RazerStreamController.vendorID, let pid = productID
+            else { return nil }
+            return DeviceModel.model(forProductID: pid)
         }
+
+        /// True when this is a device the app already supports.
+        public var isKnown: Bool { model != nil }
 
         public var idString: String {
             let v = vendorID.map { String(format: "0x%04X", $0) } ?? "?"
@@ -151,17 +154,21 @@ public final class SerialTransport {
         return value as? String
     }
 
-    /// Returns all connected /dev/cu.* paths that match any Razer Stream Controller PID.
+    /// Returns all connected /dev/cu.* paths that match any supported deck.
     public static func listDevices() throws -> [String] {
-        var paths: [String] = []
-        let pids: [UInt16] = [RazerStreamController.productID, RazerStreamController.productIDX]
+        discover().map(\.path)
+    }
 
-        for pid in pids {
-            if let path = try? findDevice(vendorID: RazerStreamController.vendorID, productID: pid) {
-                paths.append(path)
-            }
+    /// Every supported deck currently attached, paired with which model it is.
+    ///
+    /// Enumerates once and matches on the USB identity already gathered,
+    /// rather than re-walking the IORegistry per product ID. Both decks report
+    /// the USB product string "Razer Stream Controller", so the product ID is
+    /// the only thing that tells them apart.
+    public static func discover() -> [(path: String, model: DeviceModel)] {
+        enumerateSerialDevices().compactMap { device in
+            device.model.map { (device.path, $0) }
         }
-        return paths
     }
 
     // MARK: - Open / Close
@@ -211,6 +218,17 @@ public final class SerialTransport {
             readFD = -1
             throw TransportError.openFailed(devicePath, errno)
         }
+
+        // Flush again on the descriptors this session will actually use. The
+        // flush above happens on a throwaway fd that is then closed, which
+        // leaves a window for bytes to arrive before the real fds open — and
+        // on a warm reconnect they do. The leftovers are fragments of the last
+        // session (half a serial number, an old framebuffer header) and they
+        // reach the handshake parser first, which then either mistakes them
+        // for the upgrade response or feeds them to the frame decoder as
+        // garbage frames.
+        tcflush(readFD, TCIFLUSH)
+        tcflush(writeFD, TCOFLUSH)
     }
 
     public func close() {

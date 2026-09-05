@@ -1,4 +1,5 @@
 import Foundation
+import RazerStreamKit
 
 // MARK: - Actions a control can trigger
 
@@ -259,9 +260,48 @@ struct ButtonConfig: Codable, Equatable {
 struct Page: Codable, Equatable, Identifiable {
     var id = UUID()
     var name: String = "Page"
-    var tiles: [TileConfig] = Array(repeating: TileConfig(), count: 12)
-    var knobs: [KnobConfig] = Array(repeating: KnobConfig(), count: 6)
-    var buttons: [ButtonConfig] = Array(repeating: ButtonConfig(), count: 8)
+    // Sized for the largest deck rather than the connected one, so a profile
+    // survives moving between decks: the 4x3 deck simply leaves the last
+    // three tiles unused instead of the 5x3 deck's config being truncated
+    // away the first time it is saved on the smaller one. Nothing draws or
+    // fires a control the connected deck does not physically have.
+    var tiles: [TileConfig] = Array(repeating: TileConfig(), count: DeviceModel.maxTileCount)
+    var knobs: [KnobConfig] = Array(repeating: KnobConfig(), count: DeviceModel.maxKnobCount)
+    var buttons: [ButtonConfig] = Array(repeating: ButtonConfig(), count: DeviceModel.maxButtonCount)
+
+    // Older profiles were written with a 12-tile page; pad on load so the
+    // 5x3 deck has somewhere to put its extra three tiles.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decodeIfPresent(String.self, forKey: .name) ?? "Page"
+        tiles = (try c.decodeIfPresent([TileConfig].self, forKey: .tiles) ?? [])
+            .padded(to: DeviceModel.maxTileCount, with: TileConfig())
+        knobs = (try c.decodeIfPresent([KnobConfig].self, forKey: .knobs) ?? [])
+            .padded(to: DeviceModel.maxKnobCount, with: KnobConfig())
+        buttons = (try c.decodeIfPresent([ButtonConfig].self, forKey: .buttons) ?? [])
+            .padded(to: DeviceModel.maxButtonCount, with: ButtonConfig())
+    }
+
+    init(id: UUID = UUID(), name: String = "Page",
+         tiles: [TileConfig] = Array(repeating: TileConfig(), count: DeviceModel.maxTileCount),
+         knobs: [KnobConfig] = Array(repeating: KnobConfig(), count: DeviceModel.maxKnobCount),
+         buttons: [ButtonConfig] = Array(repeating: ButtonConfig(), count: DeviceModel.maxButtonCount)) {
+        self.id = id
+        self.name = name
+        self.tiles = tiles.padded(to: DeviceModel.maxTileCount, with: TileConfig())
+        self.knobs = knobs.padded(to: DeviceModel.maxKnobCount, with: KnobConfig())
+        self.buttons = buttons.padded(to: DeviceModel.maxButtonCount, with: ButtonConfig())
+    }
+}
+
+extension Array {
+    /// Self, extended with `filler` until it is at least `count` long. Never
+    /// truncates: a longer array (a profile from a deck with more controls)
+    /// keeps everything it has.
+    func padded(to count: Int, with filler: Element) -> [Element] {
+        self.count >= count ? self : self + Array(repeating: filler, count: count - self.count)
+    }
 }
 
 // MARK: - Profile: a set of pages + device settings
@@ -328,14 +368,14 @@ struct Profile: Codable, Equatable, Identifiable {
         ledBrightness = try c.decodeIfPresent(UInt8.self, forKey: .ledBrightness) ?? 10
         appSwitchingEnabled = try c.decodeIfPresent(Bool.self, forKey: .appSwitchingEnabled) ?? false
         appPageMappings = try c.decodeIfPresent([String: String].self, forKey: .appPageMappings) ?? [:]
-        globalKnobs = try c.decodeIfPresent([KnobConfig].self, forKey: .globalKnobs)
-            ?? Array(repeating: KnobConfig(), count: 6)
-        knobIsGlobal = try c.decodeIfPresent([Bool].self, forKey: .knobIsGlobal)
-            ?? Array(repeating: false, count: 6)
-        globalButtons = try c.decodeIfPresent([ButtonConfig].self, forKey: .globalButtons)
-            ?? Array(repeating: ButtonConfig(), count: 8)
-        buttonIsGlobal = try c.decodeIfPresent([Bool].self, forKey: .buttonIsGlobal)
-            ?? Array(repeating: false, count: 8)
+        globalKnobs = (try c.decodeIfPresent([KnobConfig].self, forKey: .globalKnobs) ?? [])
+            .padded(to: DeviceModel.maxKnobCount, with: KnobConfig())
+        knobIsGlobal = (try c.decodeIfPresent([Bool].self, forKey: .knobIsGlobal) ?? [])
+            .padded(to: DeviceModel.maxKnobCount, with: false)
+        globalButtons = (try c.decodeIfPresent([ButtonConfig].self, forKey: .globalButtons) ?? [])
+            .padded(to: DeviceModel.maxButtonCount, with: ButtonConfig())
+        buttonIsGlobal = (try c.decodeIfPresent([Bool].self, forKey: .buttonIsGlobal) ?? [])
+            .padded(to: DeviceModel.maxButtonCount, with: false)
     }
 }
 
@@ -696,18 +736,24 @@ final class ProfileStore: ObservableObject {
     }
 
     /// Moves a tile's configuration to a different page (dragged onto that
-    /// page's sidebar row). A fixed 12-slot page cannot grow to make room the
-    /// way a same-page shift can, so this only completes when the
-    /// destination has a genuinely empty slot to land in; otherwise it is a
-    /// no-op and nothing on either page is touched. On success the source
-    /// slot is cleared, since this is a move, not a copy.
-    func moveTile(from sourceIndex: Int, sourcePageID: Page.ID, toPageID destPageID: Page.ID) {
+    /// page's sidebar row). A page cannot grow to make room the way a
+    /// same-page shift can, so this only completes when the destination has a
+    /// genuinely empty slot to land in; otherwise it is a no-op and nothing on
+    /// either page is touched. On success the source slot is cleared, since
+    /// this is a move, not a copy.
+    ///
+    /// `slots` is how many tiles the connected deck actually shows. Pages are
+    /// stored with enough tiles for the largest deck, so without this bound a
+    /// drop onto a full 12-tile page would land in slot 12 — a real slot in
+    /// the data that the 4x3 deck never draws, making the tile look lost.
+    func moveTile(from sourceIndex: Int, sourcePageID: Page.ID, toPageID destPageID: Page.ID, slots: Int) {
         guard sourcePageID != destPageID else { return }
         updateActive { profile in
             guard let sourcePageIdx = profile.pages.firstIndex(where: { $0.id == sourcePageID }),
                   let destPageIdx = profile.pages.firstIndex(where: { $0.id == destPageID }),
                   profile.pages[sourcePageIdx].tiles.indices.contains(sourceIndex),
-                  let emptySlot = profile.pages[destPageIdx].tiles.firstIndex(where: { $0 == TileConfig() })
+                  let emptySlot = profile.pages[destPageIdx].tiles.prefix(slots)
+                      .firstIndex(where: { $0 == TileConfig() })
             else { return }
             let moved = profile.pages[sourcePageIdx].tiles[sourceIndex]
             profile.pages[destPageIdx].tiles[emptySlot] = moved

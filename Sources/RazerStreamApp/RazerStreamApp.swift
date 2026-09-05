@@ -121,6 +121,9 @@ struct RazerStreamApp: App {
 
         Window("RazerStream Help", id: "help") {
             HelpView()
+                // Help describes whichever deck is attached, so it needs the
+                // device manager like every other scene that reads the layout.
+                .environmentObject(deviceManager)
                 .preferredColorScheme(colorScheme)
         }
         .windowResizability(.contentSize)

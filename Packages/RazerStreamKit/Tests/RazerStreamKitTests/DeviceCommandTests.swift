@@ -20,17 +20,56 @@ final class DeviceCommandTests: XCTestCase {
         XCTAssertEqual(payload, Data([0x03, 255, 128, 0]))
     }
 
-    func testButtonImageOffset() {
-        // Button 4 is row=1, col=0 → x=60 (center offset), y=90
-        let (cmd, payload) = DeviceCommand.setButtonImage(button: 4, rgb565: Data()).encode()
-        XCTAssertEqual(cmd, .frameBuffer)
-        // payload[0..1] = display ID "\0M", then x(2), y(2), w(2), h(2)
+    /// Unpacks a FRAMEBUFF payload header: display id, then x/y/w/h big-endian.
+    private func header(_ payload: Data) -> (x: Int, y: Int, w: Int, h: Int) {
         XCTAssertEqual(payload[0], 0x00)
         XCTAssertEqual(payload[1], 0x4D)
-        let x = Int(payload[2]) << 8 | Int(payload[3])
-        let y = Int(payload[4]) << 8 | Int(payload[5])
-        XCTAssertEqual(x, 60)
-        XCTAssertEqual(y, 90)
+        func be(_ i: Int) -> Int { Int(payload[i]) << 8 | Int(payload[i + 1]) }
+        return (be(2), be(4), be(6), be(8))
+    }
+
+    func testTileImageOffsetOriginalDeck() {
+        // Tile 4 on a 4-wide grid is row=1, col=0 → x=60 (past the left knob
+        // strip), y=90, and tiles are 90px.
+        let (cmd, payload) = DeviceCommand
+            .setTileImage(model: .streamController, tile: 4, rgb565: Data()).encode()
+        XCTAssertEqual(cmd, .frameBuffer)
+        let h = header(payload)
+        XCTAssertEqual(h.x, 60)
+        XCTAssertEqual(h.y, 90)
+        XCTAssertEqual(h.w, 90)
+        XCTAssertEqual(h.h, 90)
+    }
+
+    func testTileImageOffsetStreamControllerX() {
+        // Tile 4 on a 5-wide grid is row=0, col=4 → x=4*96, y=0, no left
+        // knob strip to skip, and 96px square cells on a 480x288 panel.
+        let (cmd, payload) = DeviceCommand
+            .setTileImage(model: .streamControllerX, tile: 4, rgb565: Data()).encode()
+        XCTAssertEqual(cmd, .frameBuffer)
+        let h = header(payload)
+        XCTAssertEqual(h.x, 384)
+        XCTAssertEqual(h.y, 0)
+        XCTAssertEqual(h.w, 96)
+        XCTAssertEqual(h.h, 96)
+    }
+
+    func testLastTileOfEachDeckStaysOnPanel() {
+        for model in DeviceModel.all {
+            let (_, payload) = DeviceCommand
+                .setTileImage(model: model, tile: model.tileCount - 1, rgb565: Data()).encode()
+            let h = header(payload)
+            XCTAssertLessThanOrEqual(h.x + h.w, model.displayWidth,
+                                     "\(model.name): last tile runs off the right edge")
+            XCTAssertLessThanOrEqual(h.y + h.h, model.displayHeight,
+                                     "\(model.name): last tile runs off the bottom edge")
+        }
+    }
+
+    func testOutOfRangeTileEncodesNothing() {
+        let (_, payload) = DeviceCommand
+            .setTileImage(model: .streamControllerX, tile: 99, rgb565: Data([1, 2])).encode()
+        XCTAssertTrue(payload.isEmpty, "Out-of-range tile must not draw at a wrong position")
     }
 
     func testVibrateEncoding() {

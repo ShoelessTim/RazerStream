@@ -5,7 +5,9 @@ import Foundation
 public enum DeviceCommand {
     case setBrightness(UInt8)                          // 0–10
     case setButtonColor(button: Int, r: UInt8, g: UInt8, b: UInt8)
-    case setButtonImage(button: Int, rgb565: Data)     // 90×90 px RGB565
+    /// Draw one tile of `model`'s grid. The model resolves the tile's size
+    /// and position, which differ per deck.
+    case setTileImage(model: DeviceModel, tile: Int, rgb565: Data)
     case setDisplayImage(display: DisplayID, x: Int, y: Int, w: Int, h: Int, rgb565: Data)
     case vibrate(Haptic)
     case requestVersion
@@ -30,17 +32,16 @@ extension DeviceCommand {
             // SET_COLOR payload: [buttonID, r, g, b]
             return (.setColor, Data([UInt8(btn), r, g, b]))
 
-        case .setButtonImage(let button, let rgb565):
-            // Buttons live on the center touch area, which starts at x=60 in
-            // the unified 480×270 coordinate space (left knob strip is 0–60).
-            let col = button % RazerStreamController.buttonColumns
-            let row = button / RazerStreamController.buttonColumns
-            let x = RazerStreamController.centerXOffset + col * RazerStreamController.buttonSize
-            let y = row * RazerStreamController.buttonSize
-            let w = RazerStreamController.buttonSize
-            let h = RazerStreamController.buttonSize
+        case .setTileImage(let model, let tile, let rgb565):
+            // The grid's origin and cell size are per-deck: the original
+            // indents the grid past its left knob strip, the X runs keys edge
+            // to edge. An out-of-range tile encodes an empty write rather
+            // than drawing at a wrong position.
+            guard let rect = model.tileRect(tile) else {
+                return (.frameBuffer, Data())
+            }
             return (.frameBuffer, Self.imagePayload(
-                x: x, y: y, w: w, h: h,
+                x: rect.x, y: rect.y, w: rect.w, h: rect.h,
                 rgb565: rgb565
             ))
 

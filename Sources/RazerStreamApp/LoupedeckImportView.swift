@@ -245,7 +245,7 @@ struct LoupedeckImportView: View {
             let name = selection.isDefaultApp
                 ? "Loupedeck Import"
                 : "\(selection.appName) (Loupedeck)"
-            result = LoupedeckImport.convert(source, named: name)
+            result = LoupedeckImport.convert(source, named: name, model: deviceManager.layout)
         } catch {
             loadError = error.localizedDescription
         }

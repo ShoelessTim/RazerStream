@@ -5,9 +5,13 @@ tag v1.5.0 on the main branch of github.com/ShoelessTim/RazerStream.
 
 ## What it is
 
-A native macOS app that replaces the retired Loupedeck software for the Razer
-Stream Controller (USB VID 0x1532, PID 0x0D06); 12 touchscreen tiles arranged
-4x3, 6 rotary encoders with press, 8 physical buttons with color LEDs. Free,
+A native macOS app that replaces the retired Loupedeck software for two Razer
+decks. The Stream Controller (USB VID 0x1532, PID 0x0D06) has 12 touchscreen
+tiles arranged 4x3, 6 rotary encoders with press, and 8 physical buttons with
+color LEDs. The Stream Controller X (PID 0x0D09) has 15 physical LCD keys
+arranged 5x3 and nothing else — no knobs, no button LEDs, no haptics, no
+touchscreen. What each deck has is described by a `DeviceModel` value rather
+than by global constants, and the UI and device pushes both follow it. Free,
 MIT licensed, publicly released with a Developer ID notarized build and a
 Homebrew tap.
 

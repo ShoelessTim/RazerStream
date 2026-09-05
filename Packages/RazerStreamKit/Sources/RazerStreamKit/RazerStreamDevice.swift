@@ -10,6 +10,10 @@ public final class RazerStreamDevice: @unchecked Sendable {
 
     public let transport: SerialTransport
 
+    /// Which deck this session is talking to. Drives every geometry and
+    /// capability decision made against it.
+    public let model: DeviceModel
+
     // MARK: - Private state
 
     private let reassembler = WSFrameReassembler()
@@ -21,6 +25,20 @@ public final class RazerStreamDevice: @unchecked Sendable {
     // The device requires an HTTP-style websocket upgrade over serial before
     // it will speak WS frames. Until the response arrives, buffer raw bytes.
     private var handshakeComplete = false
+
+    // Liveness. The device acknowledges every command, so silence while we are
+    // still sending means the session is gone. That happens after the Mac
+    // sleeps: the file descriptors stay valid and writes keep succeeding, but
+    // nothing on the other end is listening any more. Without this the app
+    // reports "Connected" forever, redraws into the void, and only a replug
+    // fixes it — exactly the failure this watchdog exists to catch.
+    private var lastRXAt = Date()
+    private var heartbeatTask: Task<Void, Never>?
+    /// How long the device may stay silent, given we ping it well inside this.
+    private static let livenessTimeout: TimeInterval = 12
+    /// Gap between liveness pings. A VERSION request is 3 bytes and always
+    /// answered, so it is a cheap, side-effect-free probe.
+    private static let heartbeatInterval: TimeInterval = 4
     private var handshakeBuffer = Data()
 
     // NOTE: must end with a blank line ("\n\n") — that's how HTTP marks the
@@ -31,15 +49,30 @@ public final class RazerStreamDevice: @unchecked Sendable {
 
     // MARK: - Init
 
-    public init(transport: SerialTransport) {
+    public init(transport: SerialTransport, model: DeviceModel) {
         self.transport = transport
+        self.model = model
     }
 
-    /// Convenience: auto-discover and connect.
+    /// Convenience: auto-discover whichever supported deck is attached and
+    /// connect to it. Prefers the first one found; with both plugged in, the
+    /// caller can enumerate with `SerialTransport.discover()` and pick.
     public static func connect() throws -> (RazerStreamDevice, AsyncStream<DeviceEvent>) {
-        let path = try SerialTransport.findDevice()
+        guard let found = SerialTransport.discover().first else {
+            throw TransportError.deviceNotFound(
+                "No supported deck attached (looked for VID 0x1532, PIDs "
+                + DeviceModel.all.map { String(format: "0x%04X", $0.productID) }.joined(separator: " / ")
+                + ")"
+            )
+        }
+        return try connect(path: found.path, model: found.model)
+    }
+
+    /// Connect to a specific deck.
+    public static func connect(path: String, model: DeviceModel)
+        throws -> (RazerStreamDevice, AsyncStream<DeviceEvent>) {
         let transport = SerialTransport(devicePath: path)
-        let device = RazerStreamDevice(transport: transport)
+        let device = RazerStreamDevice(transport: transport, model: model)
         let stream = try device.open()
         return (device, stream)
     }
@@ -80,12 +113,15 @@ public final class RazerStreamDevice: @unchecked Sendable {
             self.emit(.connected)
             try? self.send(.requestVersion)
             try? self.send(.requestSerial)
+            self.startHeartbeat()
         }
 
         return stream
     }
 
     public func close() {
+        heartbeatTask?.cancel()
+        heartbeatTask = nil
         transport.close()
         lock.withLock {
             continuation?.finish()
@@ -127,6 +163,7 @@ public final class RazerStreamDevice: @unchecked Sendable {
 
     private func receive(_ data: Data) {
         var data = data
+        lock.withLock { lastRXAt = Date() }
         if Self.debug {
             let hex = data.map { String(format: "%02x", $0) }.joined(separator: " ")
             print("[RX \(data.count)B] \(hex)")
@@ -150,6 +187,7 @@ public final class RazerStreamDevice: @unchecked Sendable {
 
             try? send(.requestVersion)
             try? send(.requestSerial)
+            startHeartbeat()
 
             if data.isEmpty { return }
         }
@@ -235,6 +273,33 @@ public final class RazerStreamDevice: @unchecked Sendable {
         let message = Data([0x05, Command.draw.rawValue, id] + RazerStreamController.displayID)
         let frame = WSFrameCodec.encode(message)
         try transport.write(frame)
+    }
+
+    /// Pings the device periodically and declares the session dead if it goes
+    /// quiet. Emitting `.disconnected` is what lets the app's reconnect loop
+    /// run: it clears the stale device and opens a fresh session, which the
+    /// hardware answers normally.
+    private func startHeartbeat() {
+        heartbeatTask?.cancel()
+        heartbeatTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(Self.heartbeatInterval))
+                guard let self, !Task.isCancelled else { return }
+
+                let silentFor = Date().timeIntervalSince(self.lock.withLock { self.lastRXAt })
+                if silentFor > Self.livenessTimeout {
+                    self.emit(.disconnected(reason: "device stopped responding"))
+                    self.close()
+                    return
+                }
+                // A failed write means the port itself is gone.
+                do { try self.send(.requestVersion) } catch {
+                    self.emit(.disconnected(reason: "serial port closed"))
+                    self.close()
+                    return
+                }
+            }
+        }
     }
 
     private func emit(_ event: DeviceEvent) {

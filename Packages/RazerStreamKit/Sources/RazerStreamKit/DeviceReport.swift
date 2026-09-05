@@ -44,7 +44,7 @@ public enum DeviceReport {
             out += "USB serial devices seen (\(devices.count)):\n"
             for d in devices {
                 out += "  \(d.path)\n"
-                out += "    \(d.idString)\(d.isKnown ? "  [supported]" : "")\n"
+                out += "    \(d.idString)\(d.model.map { "  [supported: \($0.name)]" } ?? "")\n"
                 if let p = d.product { out += "    product: \(p)\n" }
                 if let m = d.manufacturer { out += "    manufacturer: \(m)\n" }
             }

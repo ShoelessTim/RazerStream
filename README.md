@@ -3,10 +3,11 @@
 [![CI](https://github.com/ShoelessTim/RazerStream/actions/workflows/ci.yml/badge.svg)](https://github.com/ShoelessTim/RazerStream/actions/workflows/ci.yml)
 [![Latest release](https://img.shields.io/github/v/release/ShoelessTim/RazerStream)](https://github.com/ShoelessTim/RazerStream/releases/latest)
 
-A native macOS app for the **Razer Stream Controller**, the 8-button, 6-knob,
-touchscreen macro deck that Loupedeck built and Logitech orphaned. When the
-official software was retired the hardware still worked; this project talks to
-it directly so the device keeps living.
+A native macOS app for the **Razer Stream Controller** (the 8-button, 6-knob,
+touchscreen macro deck) and the **Razer Stream Controller X** (its 15-key
+sibling) — hardware Loupedeck built and Logitech orphaned. When the official
+software was retired the hardware still worked; this project talks to it
+directly so the devices keep living.
 
 RazerStream is faster and lighter than the app it replaces, and it is a
 community project; fork it, extend it, send pull requests.
@@ -17,8 +18,11 @@ Not affiliated with Razer, Loupedeck, or Logitech.
 
 ## Features
 
-- Full control of all 12 touchscreen tiles, 6 rotary encoders (turn and
-  press), and the 8 physical buttons with color LEDs
+- Both decks supported, each driven as the hardware it actually is: the
+  Stream Controller's 12 touchscreen tiles, 6 rotary encoders (turn and
+  press), and 8 physical buttons with color LEDs; or the Stream Controller X's
+  15 physical LCD keys. The app detects which is plugged in and reshapes the
+  window, the device pushes, and the editor to match
 - Draw labels, colors, SF Symbols icons, or custom images to any tile or knob;
   a searchable icon library of 12,387 bundled icons (SF Symbols, plus Lucide,
   Bootstrap, Tabler, and Simple Icons for brand logos), your own folders of
@@ -84,7 +88,8 @@ Docs and FAQ: [project wiki](https://github.com/ShoelessTim/RazerStream/wiki).
 ## Requirements
 
 - macOS 14 or later
-- A Razer Stream Controller (USB VID 0x1532, PID 0x0D06)
+- A Razer Stream Controller (USB VID 0x1532, PID 0x0D06) or a Razer Stream
+  Controller X (PID 0x0D09)
 - Xcode 16 or later to build from source
 
 ## Install (no building required)

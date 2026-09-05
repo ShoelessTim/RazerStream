@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import RazerStreamKit
 
 // Owns the device connection for the app's lifetime: connects, auto-reconnects,
@@ -8,9 +9,28 @@ import RazerStreamKit
 final class DeviceManager: ObservableObject {
 
     @Published var connected = false
+    /// Which deck is connected. Nil when nothing is attached.
+    @Published private(set) var model: DeviceModel?
+    /// Set when a deck is attached but the app cannot open its serial port,
+    /// which is otherwise a completely silent failure. Nil when there is
+    /// nothing to report.
+    @Published private(set) var connectionIssue: String?
     @Published var firmware: String = "—"
     @Published var serial: String = "—"
     @Published var lastEvent: String = "—"
+
+    /// The deck the UI should draw. Falls back to the last one seen (then to
+    /// the original Stream Controller) so the window still mirrors the right
+    /// hardware while it is unplugged, instead of snapping to a default shape
+    /// the moment the cable comes out.
+    var layout: DeviceModel { model ?? Self.lastSeenModel }
+
+    private static let lastSeenKey = "lastSeenDeviceModelID"
+
+    private static var lastSeenModel: DeviceModel {
+        let id = UserDefaults.standard.string(forKey: lastSeenKey)
+        return DeviceModel.all.first { $0.id == id } ?? .streamController
+    }
 
     private var device: RazerStreamDevice?
     private var eventTask: Task<Void, Never>?
@@ -47,7 +67,40 @@ final class DeviceManager: ObservableObject {
         startLiveTileClock()
         startSystemMeterClock()
         startIdleCheck()
+        observeWake()
         appSwitchMonitor.start(store: store, deviceManager: self)
+    }
+
+    /// Drops the device session when the Mac wakes.
+    ///
+    /// Sleeping breaks the deck's side of the session while leaving our file
+    /// descriptors perfectly valid, so writes keep "succeeding" into nothing
+    /// and the app cheerfully reports Connected with a blank deck. The kit's
+    /// heartbeat catches this on its own, but the wake notification tells us
+    /// immediately and for free, so the deck is back within a reconnect poll
+    /// instead of after the silence timeout.
+    private func observeWake() {
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification,
+            object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.device != nil else { return }
+                self.teardownSession(reason: "woke from sleep")
+            }
+        }
+    }
+
+    /// Closes the current session and lets `connectLoop` open a fresh one.
+    private func teardownSession(reason: String) {
+        lastEvent = "Reconnecting (\(reason))"
+        connected = false
+        model = nil
+        pushTask?.cancel()
+        ledWriteTask?.cancel()
+        eventTask?.cancel()
+        device?.close()
+        device = nil
     }
 
     func stop() {
@@ -141,13 +194,16 @@ final class DeviceManager: ObservableObject {
     /// device's serial buffer and gets silently dropped. Cancelable via
     /// ledWriteTask so dim/wake and pushBrightness do not stack races.
     private func setButtonLEDs(device: RazerStreamDevice, page: Page, dimmed: Bool) {
+        guard device.model.hasButtonLEDs else { return }
+        let model = device.model
         let scale = ledBrightnessScale * (dimmed ? Self.dimmedLEDFactor : 1)
         ledWriteTask?.cancel()
         ledWriteTask = Task {
-            for (i, button) in page.buttons.enumerated() where i > 0 {
+            for i in model.writableButtonIndices where page.buttons.indices.contains(i) {
                 if Task.isCancelled { return }
-                let (r, g, b) = Self.scaledRGB(fromHex: button.ledHex, scale: scale)
-                try? device.send(.setButtonColor(button: 7 + i, r: r, g: g, b: b))
+                guard let colorID = model.buttonColorID(i) else { continue }
+                let (r, g, b) = Self.scaledRGB(fromHex: page.buttons[i].ledHex, scale: scale)
+                try? device.send(.setButtonColor(button: Int(colorID), r: r, g: g, b: b))
                 try? await Task.sleep(for: .milliseconds(20))
             }
         }
@@ -226,9 +282,26 @@ final class DeviceManager: ObservableObject {
                     do {
                         let (dev, events) = try RazerStreamDevice.connect()
                         self.device = dev
+                        self.model = dev.model
+                        self.connectionIssue = nil
+                        UserDefaults.standard.set(dev.model.id, forKey: Self.lastSeenKey)
                         self.pump(events)
                     } catch {
-                        // Device not present yet — retry quietly
+                        // No deck attached is the normal idle case and stays
+                        // quiet. A deck that IS attached but will not open is
+                        // not normal: something else on the Mac is holding the
+                        // serial port (BetterTouchTool and the old Loupedeck
+                        // software both claim this hardware). That used to be
+                        // swallowed here, so the app looked identical to
+                        // having nothing plugged in while every Apply silently
+                        // did nothing. Say so instead.
+                        let attached = SerialTransport.discover().first
+                        self.connectionIssue = attached.map { found in
+                            "\(found.model.name) is plugged in but could not be opened. "
+                            + "Another app is probably using it — quit anything with "
+                            + "Stream Deck or Loupedeck support (BetterTouchTool, the "
+                            + "Loupedeck software) and it will reconnect on its own."
+                        }
                     }
                 }
                 try? await Task.sleep(for: .seconds(3))
@@ -246,6 +319,7 @@ final class DeviceManager: ObservableObject {
             // Stream ended; tear down fully so the reconnect poll starts clean
             guard let self else { return }
             self.connected = false
+            self.model = nil
             self.device?.close()
             self.device = nil
             self.pushTask?.cancel()
@@ -266,6 +340,7 @@ final class DeviceManager: ObservableObject {
 
         case .disconnected:
             connected = false
+            model = nil
             pushTask?.cancel()
             device?.close()
             device = nil
@@ -279,21 +354,34 @@ final class DeviceManager: ObservableObject {
         case .serialNumber(let s):    serial = s
 
         case .buttonPress(let id, let pressed):
-            // Device enumerates knob presses first: IDs 1–3 left knobs
-            // top→bottom, 4–6 right knobs top→bottom, then 7–14 are the
-            // eight physical buttons left→right. (Verified on hardware.)
+            // What a button id means depends on the deck. The original
+            // enumerates knob presses first (1–6), then its eight physical
+            // buttons (7–14). The X has neither: its ids 0x1B–0x29 are the
+            // fifteen tiles themselves, which are physical keys rather than
+            // touch zones. (Both verified on hardware.)
             noteInput()
-            if pressed { HapticFeedback.trigger(on: device) }
-            if id >= 1 && id <= 6 {
-                if pressed { run(page.knobs[id - 1].press) }
-            } else if id >= 7 && id <= 14 {
-                handleButton(index: id - 7, pressed: pressed, page: page)
+            let model = layout
+            if pressed { HapticFeedback.trigger(on: device, model: model) }
+
+            if let tile = model.tileIndex(forButtonID: id) {
+                if pressed {
+                    handleTilePress(index: tile, page: page)
+                } else {
+                    handleTileRelease(index: tile, page: page)
+                }
+            } else if let knob = model.knobIndex(forEventID: id) {
+                if pressed, page.knobs.indices.contains(knob) {
+                    run(page.knobs[knob].press)
+                }
+            } else if let button = model.buttonIndex(forEventID: id) {
+                handleButton(index: button, pressed: pressed, page: page)
             }
 
         case .knobRotate(let id, let delta):
             noteInput()
-            guard id >= 1 && id <= 6 else { return }
-            let knob = page.knobs[id - 1]
+            guard let index = layout.knobIndex(forEventID: id),
+                  page.knobs.indices.contains(index) else { return }
+            let knob = page.knobs[index]
             let now = Date()
             let sinceLast = lastKnobRotate[id].map { now.timeIntervalSince($0) } ?? .infinity
             lastKnobRotate[id] = now
@@ -305,13 +393,9 @@ final class DeviceManager: ObservableObject {
             // Only fire on the first event of this touch (device streams
             // touchStart repeatedly while a finger moves)
             guard activeTouches[touchID] == nil else { return }
-            let col = (x - RazerStreamController.centerXOffset) / RazerStreamController.buttonSize
-            let row = y / RazerStreamController.buttonSize
-            let cols = RazerStreamController.buttonColumns
-            guard col >= 0, col < cols, row >= 0, row < RazerStreamController.buttonRows else { return }
-            let idx = row * cols + col
+            guard let idx = layout.tileIndex(atX: x, y: y) else { return }
             activeTouches[touchID] = idx
-            HapticFeedback.trigger(on: device)
+            HapticFeedback.trigger(on: device, model: layout)
             handleTilePress(index: idx, page: page)
 
         case .touchEnd(_, _, let touchID):
@@ -328,6 +412,7 @@ final class DeviceManager: ObservableObject {
     // MARK: - Behavior modes
 
     private func handleTilePress(index: Int, page: Page) {
+        guard page.tiles.indices.contains(index) else { return }
         let tile = page.tiles[index]
         switch tile.mode {
         case .tap, .momentary:
@@ -346,6 +431,7 @@ final class DeviceManager: ObservableObject {
     }
 
     private func handleTileRelease(index: Int, page: Page) {
+        guard page.tiles.indices.contains(index) else { return }
         let tile = page.tiles[index]
         switch tile.mode {
         case .momentary:
@@ -404,20 +490,28 @@ final class DeviceManager: ObservableObject {
     /// so this is safe to fire on every change without the pacing the tile
     /// pushes need. Index 0 is the status light and is never written.
     func previewButtonLED(_ index: Int, hex: String) {
-        guard let device, index > 0 else { return }
+        guard let device, index > 0, let colorID = device.model.buttonColorID(index) else { return }
         let (r, g, b) = Self.scaledRGB(fromHex: hex, scale: effectiveLEDScale)
-        try? device.send(.setButtonColor(button: 7 + index, r: r, g: g, b: b))
+        try? device.send(.setButtonColor(button: Int(colorID), r: r, g: g, b: b))
     }
 
     /// Redraw a single tile (used when a toggle flips state, or a live tile
     /// refreshes).
     private func pushTile(_ index: Int) {
-        guard let device, let store else { return }
+        guard let device, let store,
+              store.currentPage.tiles.indices.contains(index),
+              index < device.model.tileCount else { return }
         let tile = store.currentPage.tiles[index]
         let isOn = toggleStates[toggleKey(tile: index)] ?? false
-        try? device.send(.setButtonImage(
-            button: index,
-            rgb565: TileRenderer.render(tile, toggledOn: isOn)
+        try? device.send(.setTileImage(
+            model: device.model,
+            tile: index,
+            rgb565: TileRenderer.render(tile, width: device.model.tileWidth,
+                                               height: device.model.tileHeight,
+                                               safeInset: device.model.contentInset,
+                                               iconInset: device.model.iconInset,
+                                               labelBand: device.model.labelBandHeight,
+                                               offsetY: device.model.contentOffsetY, toggledOn: isOn)
         ))
     }
 
@@ -426,13 +520,13 @@ final class DeviceManager: ObservableObject {
     /// globally still shows the right content even though its config lives
     /// outside the page struct.
     private func pushKnobZone(_ index: Int) {
-        guard let device, let store, store.resolvedCurrentPage.knobs.indices.contains(index) else { return }
+        guard let device, let store,
+              store.resolvedCurrentPage.knobs.indices.contains(index),
+              let rect = device.model.knobZoneRect(index) else { return }
         let knob = store.resolvedCurrentPage.knobs[index]
-        let x = index < 3 ? 0 : RazerStreamController.centerXOffset + RazerStreamController.centerWidth
-        let y = (index % 3) * 90
         try? device.send(.setDisplayImage(
-            display: .center, x: x, y: y, w: 60, h: 90,
-            rgb565: TileRenderer.renderKnobZone(knob, index: index)
+            display: .center, x: rect.x, y: rect.y, w: rect.w, h: rect.h,
+            rgb565: TileRenderer.renderKnobZone(knob, index: index, width: rect.w, height: rect.h)
         ))
     }
 
@@ -502,12 +596,14 @@ final class DeviceManager: ObservableObject {
 
         brightnessTask?.cancel()
         ledWriteTask?.cancel()
+        let model = device.model
         brightnessTask = Task {
             try? device.send(.setBrightness(screenLevel))
-            for (i, button) in page.buttons.enumerated() where i > 0 {
+            for i in model.writableButtonIndices where page.buttons.indices.contains(i) {
                 if Task.isCancelled { return }
-                let (r, g, b) = Self.scaledRGB(fromHex: button.ledHex, scale: ledScale)
-                try? device.send(.setButtonColor(button: 7 + i, r: r, g: g, b: b))
+                guard let colorID = model.buttonColorID(i) else { continue }
+                let (r, g, b) = Self.scaledRGB(fromHex: page.buttons[i].ledHex, scale: ledScale)
+                try? device.send(.setButtonColor(button: Int(colorID), r: r, g: g, b: b))
                 try? await Task.sleep(for: .milliseconds(20))
             }
         }
@@ -528,6 +624,7 @@ final class DeviceManager: ObservableObject {
         let screenLevel: UInt8 = dimmed ? Self.idleScreenBrightness : profile.brightness
         let ledScale = ledBrightnessScale * (dimmed ? Self.dimmedLEDFactor : 1)
 
+        let model = device.model
         // Pace writes; blasting framebuffers back to back overruns the
         // device's serial buffer and nothing renders
         pushTask?.cancel()
@@ -541,31 +638,41 @@ final class DeviceManager: ObservableObject {
                 try? await Task.sleep(for: .milliseconds(60))
             }
 
-            for (i, tile) in page.tiles.enumerated() {
+            for i in 0..<model.tileCount where page.tiles.indices.contains(i) {
                 if Task.isCancelled { return }
                 let isOn = toggleStates[toggleKey(tile: i)] ?? false
-                try? device.send(.setButtonImage(button: i, rgb565: TileRenderer.render(tile, toggledOn: isOn)))
-                try? await Task.sleep(for: .milliseconds(60))
-            }
-
-            // Knob zones; 0 to 2 left strip (x=0), 3 to 5 right strip (x=420)
-            for (i, knob) in page.knobs.enumerated() {
-                if Task.isCancelled { return }
-                let x = i < 3 ? 0 : RazerStreamController.centerXOffset + RazerStreamController.centerWidth
-                let y = (i % 3) * 90
-                try? device.send(.setDisplayImage(
-                    display: .center, x: x, y: y, w: 60, h: 90,
-                    rgb565: TileRenderer.renderKnobZone(knob, index: i)
+                try? device.send(.setTileImage(
+                    model: model,
+                    tile: i,
+                    rgb565: TileRenderer.render(page.tiles[i], width: model.tileWidth,
+                                                       height: model.tileHeight,
+                                                       safeInset: model.contentInset,
+                                                       iconInset: model.iconInset,
+                                                       labelBand: model.labelBandHeight,
+                                                       offsetY: model.contentOffsetY, toggledOn: isOn)
                 ))
                 try? await Task.sleep(for: .milliseconds(60))
             }
 
-            // Physical button LEDs (device IDs 7 to 14). Index 0 / ID 7 is the
-            // status light; the device manages it, never write it.
-            for (i, button) in page.buttons.enumerated() where i > 0 {
+            // Knob strips, when the deck has them: left strip top to bottom,
+            // then right strip.
+            for i in 0..<model.knobCount where page.knobs.indices.contains(i) {
                 if Task.isCancelled { return }
-                let (r, g, b) = Self.scaledRGB(fromHex: button.ledHex, scale: ledScale)
-                try? device.send(.setButtonColor(button: 7 + i, r: r, g: g, b: b))
+                guard let rect = model.knobZoneRect(i) else { continue }
+                try? device.send(.setDisplayImage(
+                    display: .center, x: rect.x, y: rect.y, w: rect.w, h: rect.h,
+                    rgb565: TileRenderer.renderKnobZone(page.knobs[i], index: i, width: rect.w, height: rect.h)
+                ))
+                try? await Task.sleep(for: .milliseconds(60))
+            }
+
+            // Physical button LEDs, when the deck has them. Index 0 is the
+            // status light; the device manages it, never write it.
+            for i in model.writableButtonIndices where page.buttons.indices.contains(i) {
+                if Task.isCancelled { return }
+                guard let colorID = model.buttonColorID(i) else { continue }
+                let (r, g, b) = Self.scaledRGB(fromHex: page.buttons[i].ledHex, scale: ledScale)
+                try? device.send(.setButtonColor(button: Int(colorID), r: r, g: g, b: b))
                 try? await Task.sleep(for: .milliseconds(20))
             }
         }
@@ -601,26 +708,31 @@ final class DeviceManager: ObservableObject {
     func testDevice() {
         guard let device, let store else { return }
         let page = store.currentPage
+        let model = device.model
         pushTask?.cancel()
         pushTask = Task {
             try? device.send(.setBrightness(10))
             try? await Task.sleep(for: .milliseconds(40))
 
-            // Paint the screen test pattern across all 12 tiles; paced slow
+            // Paint the screen test pattern across every tile; paced slow
             // enough that you can watch each tile land in turn
-            for i in 0..<page.tiles.count {
+            for i in 0..<model.tileCount {
                 if Task.isCancelled { return }
-                try? device.send(.setButtonImage(button: i, rgb565: TileRenderer.renderTestTile(index: i)))
+                try? device.send(.setTileImage(
+                    model: model,
+                    tile: i,
+                    rgb565: TileRenderer.renderTestTile(index: i, width: model.tileWidth,
+                                                            height: model.tileHeight, of: model.tileCount)
+                ))
                 try? await Task.sleep(for: .milliseconds(90))
             }
-            // Test cards on the six knob strips
-            for i in 0..<page.knobs.count {
+            // Test cards on the knob strips, when the deck has them
+            for i in 0..<model.knobCount {
                 if Task.isCancelled { return }
-                let x = i < 3 ? 0 : RazerStreamController.centerXOffset + RazerStreamController.centerWidth
-                let y = (i % 3) * 90
+                guard let rect = model.knobZoneRect(i) else { continue }
                 try? device.send(.setDisplayImage(
-                    display: .center, x: x, y: y, w: 60, h: 90,
-                    rgb565: TileRenderer.renderKnobTestZone(index: i)
+                    display: .center, x: rect.x, y: rect.y, w: rect.w, h: rect.h,
+                    rgb565: TileRenderer.renderKnobTestZone(index: i, width: rect.w, height: rect.h)
                 ))
                 try? await Task.sleep(for: .milliseconds(90))
             }
@@ -634,28 +746,34 @@ final class DeviceManager: ObservableObject {
         }
     }
 
+    /// Rainbow sweep across the physical button LEDs. A no-op on decks that
+    /// have none, so the connect choreography just skips it.
     private func runLEDCascade(device: RazerStreamDevice, page: Page) async {
+        let model = device.model
+        guard model.hasButtonLEDs, model.buttonCount > 1 else { return }
         let wave: [(UInt8, UInt8, UInt8)] = [
             (255, 40, 40), (255, 150, 30), (240, 230, 40), (60, 210, 90),
             (50, 190, 220), (60, 90, 240), (170, 70, 230),
         ]
 
-        // Two visible passes of the rainbow marching across buttons 2 to 8,
+        // Two visible passes of the rainbow marching across the lit buttons,
         // slow enough to actually watch; then settle to configured colors
         for pass in 0..<2 {
-            for i in 1..<8 {
+            for i in model.writableButtonIndices {
                 if Task.isCancelled { return }
+                guard let colorID = model.buttonColorID(i) else { continue }
                 let (r, g, b) = wave[(i - 1 + pass) % wave.count]
-                try? device.send(.setButtonColor(button: 7 + i, r: r, g: g, b: b))
+                try? device.send(.setButtonColor(button: Int(colorID), r: r, g: g, b: b))
                 try? await Task.sleep(for: .milliseconds(160))
             }
         }
         try? await Task.sleep(for: .milliseconds(300))
         let ledScale = ledBrightnessScale
-        for i in 1..<8 {
+        for i in model.writableButtonIndices where page.buttons.indices.contains(i) {
             if Task.isCancelled { return }
+            guard let colorID = model.buttonColorID(i) else { continue }
             let (r, g, b) = Self.scaledRGB(fromHex: page.buttons[i].ledHex, scale: ledScale)
-            try? device.send(.setButtonColor(button: 7 + i, r: r, g: g, b: b))
+            try? device.send(.setButtonColor(button: Int(colorID), r: r, g: g, b: b))
             try? await Task.sleep(for: .milliseconds(50))
         }
     }

@@ -103,7 +103,7 @@ func runReport() {
     }.isEmpty
 
     var connection = DeviceReport.Connection.none
-    if !appRunning, (try? SerialTransport.findDevice()) != nil {
+    if !appRunning, !SerialTransport.discover().isEmpty {
         if let (device, events) = try? RazerStreamDevice.connect() {
             let answers = HandshakeAnswers()
             let done = DispatchSemaphore(value: 0)
@@ -143,15 +143,15 @@ func runReport() {
 }
 
 func runList() {
-    print("Scanning for Razer Stream Controllers...")
+    print("Scanning for supported decks...")
     do {
         let paths = try SerialTransport.listDevices()
         if paths.isEmpty {
             print("No devices found. Check USB connection and permissions.")
         } else {
             print("Found \(paths.count) device(s):")
-            for path in paths {
-                print("  \(path)")
+            for found in SerialTransport.discover() {
+                print("  \(found.path)  —  \(found.model.name)")
             }
         }
     } catch {
@@ -211,13 +211,16 @@ func runTestPattern() {
         try device.send(.setBrightness(10))
         Thread.sleep(forTimeInterval: 0.2)
 
-        let px = RazerStreamController.buttonSize * RazerStreamController.buttonSize
-        for (i, c) in colors.enumerated() {
+        let model = device.model
+        print("Device: \(model.name)  (\(model.tileColumns)x\(model.tileRows) tiles)")
+        let px = model.tileWidth * model.tileHeight
+        for i in 0..<model.tileCount {
+            let c = colors[i % colors.count]
             let (lo, hi) = rgb565(c.r, c.g, c.b)
             var buf = Data(capacity: px * 2)
             for _ in 0..<px { buf.append(lo); buf.append(hi) }
-            try device.send(.setButtonImage(button: i, rgb565: buf))
-            print("Button \(i): \(c.name)")
+            try device.send(.setTileImage(model: model, tile: i, rgb565: buf))
+            print("Tile \(i): \(c.name)")
             Thread.sleep(forTimeInterval: 0.1)
         }
 

@@ -6,22 +6,16 @@ import Foundation
 
 public enum RazerStreamController {
     public static let vendorID: UInt16 = 0x1532
-    public static let productID: UInt16 = 0x0D06      // original (8 btns + touch + 6 knobs)
-    public static let productIDX: UInt16 = 0x0D09     // X model (15 btns, no touch dial)
 
-    /// Unified display space is 480×270: left knob strip (0–60), center
-    /// touch grid (60–420), right knob strip (420–480). One display ID
-    /// ("\x00M") covers all of it; coordinates select the region.
+    /// Product IDs, kept for discovery. Everything about what a deck actually
+    /// has — screen size, tile grid, knobs, LEDs — lives on DeviceModel,
+    /// because the two decks share almost none of it.
+    public static let productID: UInt16 = DeviceModel.streamController.productID
+    public static let productIDX: UInt16 = DeviceModel.streamControllerX.productID
+
+    /// One display ID ("\x00M") covers the whole panel on both decks;
+    /// coordinates select the region.
     public static let displayID: [UInt8] = [0x00, 0x4D]   // "\0M"
-    public static let displayWidth: Int = 480
-    public static let displayHeight: Int = 270
-    public static let centerXOffset: Int = 60
-    public static let centerWidth: Int = 360
-    public static let buttonSize: Int = 90             // each touch tile is 90×90px
-    public static let buttonColumns: Int = 4
-    public static let buttonRows: Int = 3              // center grid is 4×3 = 12 tiles
-    public static let buttonCount: Int = 12
-    public static let knobCount: Int = 6
 }
 
 // MARK: - Protocol Commands
@@ -51,17 +45,6 @@ public enum DisplayID: UInt8 {
     case center = 0x01
     case right  = 0x02
     case knob   = 0x03
-}
-
-// MARK: - Knob IDs (as reported in rotation events)
-
-public enum KnobID: UInt8, CaseIterable {
-    case knob0 = 0x00
-    case knob1 = 0x01
-    case knob2 = 0x02
-    case knob3 = 0x03
-    case knob4 = 0x04
-    case knob5 = 0x05
 }
 
 // MARK: - Haptic

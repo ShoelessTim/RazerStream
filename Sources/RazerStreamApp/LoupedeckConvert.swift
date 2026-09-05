@@ -1,4 +1,5 @@
 import Foundation
+import RazerStreamKit
 
 // Turns a parsed Loupedeck profile into one of ours, along with a list of
 // everything that needs a human decision. The conversion never invents an
@@ -43,9 +44,15 @@ extension LoupedeckImport {
     /// come from our hardware rather than the source, since another device's
     /// profile can carry a different number of controls (a Loupedeck CT page
     /// holds 15); extra controls are reported rather than dropped silently.
-    static func convert(_ source: LoupedeckImport.Profile, named name: String) -> ImportResult {
-        let tilesPerPage = 12
-        let knobCount = 6
+    ///
+    /// `model` is the deck being imported *for*, so importing onto a Stream
+    /// Controller X takes 15 tiles per page and skips knobs entirely rather
+    /// than silently binding six knobs it does not have.
+    static func convert(_ source: LoupedeckImport.Profile,
+                        named name: String,
+                        model: DeviceModel = .streamController) -> ImportResult {
+        let tilesPerPage = model.tileCount
+        let knobCount = model.knobCount
 
         guard let mode = primaryMode(of: source) else {
             return ImportResult(profile: DeckProfile(name: name, pages: [DeckPage(name: "Page 1")]),

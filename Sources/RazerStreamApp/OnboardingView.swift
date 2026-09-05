@@ -30,7 +30,9 @@ struct OnboardingView: View {
                 step(
                     done: deviceManager.connected,
                     title: "Plug in your Razer Stream Controller",
-                    subtitle: deviceManager.connected ? "Connected" : "Waiting for the device…"
+                    subtitle: deviceManager.connected
+                        ? "Connected — \(deviceManager.layout.name)"
+                        : "Waiting for the device…"
                 ) { EmptyView() }
 
                 step(

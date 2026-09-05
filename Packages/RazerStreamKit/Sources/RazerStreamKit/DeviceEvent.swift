@@ -44,11 +44,10 @@ extension DeviceEvent: CustomStringConvertible {
 
 // MARK: - Button → grid coordinate helpers
 
-public extension DeviceEvent {
-    /// Returns (col, row) for a button ID in the 4×2 grid, if applicable.
-    static func gridPosition(forButton id: Int) -> (col: Int, row: Int)? {
-        guard id >= 0 && id < RazerStreamController.buttonCount else { return nil }
-        return (col: id % RazerStreamController.buttonColumns,
-                row: id / RazerStreamController.buttonColumns)
+public extension DeviceModel {
+    /// Returns (col, row) for a tile index in this deck's grid.
+    func gridPosition(forTile index: Int) -> (col: Int, row: Int)? {
+        guard index >= 0, index < tileCount else { return nil }
+        return (col: index % tileColumns, row: index / tileColumns)
     }
 }

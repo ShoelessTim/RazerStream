@@ -118,12 +118,25 @@ struct ContentView: View {
                 .frame(width: 8, height: 8)
             Text(deviceManager.connected
                  ? "Connected · fw \(deviceManager.firmware)"
-                 : "Waiting for device…")
+                 : (deviceManager.connectionIssue == nil
+                    ? "Waiting for device…"
+                    : "Device found but in use"))
                 .font(.caption)
             if deviceManager.connected {
                 Text(deviceManager.serial)
                     .font(.caption2.monospaced())
                     .foregroundStyle(.tertiary)
+            }
+
+            // A deck that is attached but unopenable is otherwise completely
+            // silent: the deck keeps showing its last frame and every Apply
+            // appears to do nothing.
+            if let issue = deviceManager.connectionIssue {
+                Label(issue, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .lineLimit(2)
+                    .help(issue)
             }
 
             if !axGranted {
@@ -285,7 +298,8 @@ private struct PageRow: View {
         .listRowBackground(isDropTarget ? Color.accentColor.opacity(0.15) : nil)
         .dropDestination(for: TileDragPayload.self) { items, _ in
             guard let payload = items.first, payload.sourcePageID != page.id else { return false }
-            store.moveTile(from: payload.sourceIndex, sourcePageID: payload.sourcePageID, toPageID: page.id)
+            store.moveTile(from: payload.sourceIndex, sourcePageID: payload.sourcePageID,
+                           toPageID: page.id, slots: deviceManager.layout.tileCount)
             deviceManager.pushCurrentPage()
             return true
         } isTargeted: { targeted in
@@ -369,10 +383,18 @@ extension ContentView {
 
     private var deviceMirror: some View {
         let page = store.resolvedCurrentPage
+        let model = deviceManager.layout
+        // Knobs are split evenly down the two side strips, so a deck with
+        // none (the Stream Controller X) draws just the tile grid.
+        let perColumn = model.knobCount / 2
         return HStack(spacing: Self.knobGutter) {
-            knobColumn(indices: [0, 1, 2], page: page)
+            if perColumn > 0 {
+                knobColumn(indices: Array(0..<perColumn), page: page)
+            }
             tileGrid(page: page)
-            knobColumn(indices: [3, 4, 5], page: page)
+            if perColumn > 0 {
+                knobColumn(indices: Array(perColumn..<model.knobCount), page: page)
+            }
         }
     }
 
@@ -380,13 +402,31 @@ extension ContentView {
     // locked to every other piece; the tile grid, the knob columns, and the
     // physical button row all derive their positions from these.
     private static let tileSize: CGFloat = 84
+
+    /// On-screen tile height for a deck, keeping the mirror's proportions
+    /// honest: the Stream Controller X's cells are 96x90, not square.
+    static func tileHeight(_ model: DeviceModel) -> CGFloat {
+        (tileSize * CGFloat(model.tileHeight) / CGFloat(model.tileWidth)).rounded()
+    }
     private static let tileGap: CGFloat = 8
     private static let knobColumnWidth: CGFloat = 54
     private static let knobGutter: CGFloat = 24
-    // 4 tiles across plus 3 gaps between them
-    static let tileGridWidth: CGFloat = 4 * tileSize + 3 * tileGap        // 360
-    // left knob strip + gutter + tile grid + gutter + right knob strip
-    static let mirrorWidth: CGFloat = 2 * (knobColumnWidth + knobGutter) + tileGridWidth  // 516
+
+    /// Mirror width for a given deck: its tile grid, plus the two knob strips
+    /// when it has knobs. The window sizes itself from this, so a five-column
+    /// deck with no knobs lands close to the four-column deck with them.
+    nonisolated static func tileGridWidth(_ model: DeviceModel) -> CGFloat {
+        CGFloat(model.tileColumns) * tileSize + CGFloat(model.tileColumns - 1) * tileGap
+    }
+
+    nonisolated static func mirrorWidth(_ model: DeviceModel) -> CGFloat {
+        let sides = model.hasKnobs ? 2 * (knobColumnWidth + knobGutter) : 0
+        return sides + tileGridWidth(model)
+    }
+
+    /// Widest mirror across supported decks; used where a single static
+    /// window width is needed before a deck is known.
+    nonisolated static let mirrorWidth: CGFloat = DeviceModel.all.map { mirrorWidth($0) }.max() ?? 516
 
     /// The whole device as one rigid unit: knob columns, tile grid, and the
     /// physical button row locked together so they can never drift apart.
@@ -399,17 +439,22 @@ extension ContentView {
     }
 
     private func tileGrid(page: Page) -> some View {
-        let cols = RazerStreamController.buttonColumns
-        return VStack(spacing: 8) {
-            ForEach(0..<RazerStreamController.buttonRows, id: \.self) { row in
-                HStack(spacing: 8) {
+        let model = deviceManager.layout
+        let cols = model.tileColumns
+        return VStack(spacing: Self.tileGap) {
+            ForEach(0..<model.tileRows, id: \.self) { row in
+                HStack(spacing: Self.tileGap) {
                     ForEach(0..<cols, id: \.self) { col in
                         let idx = row * cols + col
-                        tileView(page.tiles[idx], index: idx)
+                        // Pages carry enough tiles for the largest deck, but a
+                        // profile written by an older build may be short.
+                        tileView(page.tiles.indices.contains(idx) ? page.tiles[idx] : TileConfig(),
+                                 index: idx)
                     }
                 }
             }
         }
+        .id(model.id)   // rebuild cleanly when the deck changes shape
     }
 
     private func tileView(_ tile: TileConfig, index: Int) -> some View {
@@ -419,38 +464,24 @@ extension ContentView {
         // A plain view with onTapGesture for selection plus draggable for
         // the drag is the pattern that actually works for both at once.
         ZStack {
-                RoundedRectangle(cornerRadius: 10)
-                    // Quantized to the tile panel's real 16-bit RGB565 depth,
-                    // so this preview matches what the device actually shows
-                    .fill(Color.quantizedToTilePanel(hex: tile.colorHex))
-                if tile.liveContent == .clock {
-                    clockFace()
-                } else if let stored = tile.imagePath,
-                          let path = IconPath.resolved(stored),
-                          let img = NSImage(contentsOfFile: path) {
-                    Image(nsImage: img)
-                        .renderingMode(tile.iconTint ? .template : .original)
-                        .resizable().scaledToFit()
-                        .padding(tile.iconTint ? 18 : 0)
-                        .foregroundStyle(.white)
+                // Rendered by the same code that drives the deck, so the two
+                // cannot disagree. This used to be a hand-built SwiftUI
+                // approximation, which drifted from the real renderer — labels
+                // sat centred here and at the bottom on the hardware.
+                if let preview = TileRenderer.previewImage(
+                    tile, model: deviceManager.layout,
+                    toggledOn: deviceManager.toggleStates[deviceManager.toggleKey(tile: index)] ?? false
+                ) {
+                    Image(nsImage: preview)
+                        .resizable()
+                        .interpolation(.high)
                         .clipShape(RoundedRectangle(cornerRadius: 10))
-                } else if let symbol = tile.sfSymbol {
-                    Image(systemName: symbol)
-                        .font(.system(size: 30))
-                        .foregroundStyle(.white)
-                }
-                if tile.liveContent == .none {
-                    VStack {
-                        Spacer()
-                        Text(tile.label.isEmpty && tile.sfSymbol == nil && tile.imagePath == nil
-                             ? "\(index)" : tile.label)
-                            .font(.system(size: 12, weight: .semibold))
-                            .foregroundStyle(.white)
-                            .padding(.bottom, 4)
-                    }
+                } else {
+                    RoundedRectangle(cornerRadius: 10)
+                        .fill(Color.quantizedToTilePanel(hex: tile.colorHex))
                 }
             }
-            .frame(width: 84, height: 84)
+            .frame(width: Self.tileSize, height: Self.tileHeight(deviceManager.layout))
             .overlay(
                 RoundedRectangle(cornerRadius: 10)
                     .stroke(
@@ -564,19 +595,24 @@ extension ContentView {
         }
     }
 
+    @ViewBuilder
     private var physicalButtonRow: some View {
+        let model = deviceManager.layout
         let page = store.currentPage
-        // The eight buttons span exactly the tile-grid width and are inset by
-        // one knob strip on each side, so the row is locked under the tiles
-        // and stays centered within the mirror unit no matter what.
-        return HStack(spacing: 0) {
-            ForEach(0..<8, id: \.self) { i in
-                buttonView(index: i, page: page)
-                if i < 7 { Spacer(minLength: 0) }
+        // The buttons span exactly the tile-grid width and are inset by one
+        // knob strip on each side, so the row is locked under the tiles and
+        // stays centered within the mirror unit no matter what. Decks without
+        // physical buttons (the Stream Controller X) draw no row at all.
+        if model.buttonCount > 0 {
+            HStack(spacing: 0) {
+                ForEach(0..<model.buttonCount, id: \.self) { i in
+                    buttonView(index: i, page: page)
+                    if i < model.buttonCount - 1 { Spacer(minLength: 0) }
+                }
             }
+            .frame(width: Self.tileGridWidth(model))
+            .padding(.horizontal, model.hasKnobs ? Self.knobColumnWidth + Self.knobGutter : 0)
         }
-        .frame(width: Self.tileGridWidth)
-        .padding(.horizontal, Self.knobColumnWidth + Self.knobGutter)
     }
 
     private func buttonView(index i: Int, page: Page) -> some View {
@@ -620,13 +656,23 @@ extension ContentView {
 
     @ViewBuilder
     private var inspector: some View {
+        // A selection can outlive the hardware it referred to: select a knob
+        // on the original deck, then plug in an X, and the knob is gone.
+        // Fall through to the empty state rather than editing a control the
+        // connected deck does not have.
+        let model = deviceManager.layout
         switch selection {
-        case .tile(let i):   TileInspector(tileIndex: i).padding()
-        case .knob(let i):   KnobInspector(knobIndex: i).padding()
-        case .button(let i): ButtonInspector(buttonIndex: i).padding()
-        case nil:
+        case .tile(let i) where i < model.tileCount:
+            TileInspector(tileIndex: i).padding()
+        case .knob(let i) where i < model.knobCount:
+            KnobInspector(knobIndex: i).padding()
+        case .button(let i) where i < model.buttonCount:
+            ButtonInspector(buttonIndex: i).padding()
+        default:
             VStack {
-                Text("Select a tile, knob, or button to edit")
+                Text(model.hasKnobs || model.buttonCount > 0
+                     ? "Select a tile, knob, or button to edit"
+                     : "Select a key to edit")
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)

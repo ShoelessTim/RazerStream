@@ -1,18 +1,26 @@
 import SwiftUI
+import RazerStreamKit
 
 // In-app user guide; opened from the Help menu or Cmd+?
 // Content is hand-built SwiftUI so it renders nicely in light and dark mode.
 
 struct HelpView: View {
+    @EnvironmentObject private var deviceManager: DeviceManager
+
+    /// The deck being described: the connected one, or the last one seen.
+    private var deck: DeviceModel { deviceManager.layout }
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
                 header
 
                 section("Getting Started", icon: "power") {
-                    step(1, "Plug in your Razer Stream Controller over USB.")
+                    step(1, "Plug in your Razer Stream Controller or Stream Controller X over USB.")
                     step(2, "Launch RazerStream; the status bar dot turns green when connected.")
-                    step(3, "The window mirrors your device: 12 tiles, 6 knobs, 8 round buttons.")
+                    step(3, deck.hasKnobs
+                            ? "The window mirrors your device: \(deck.tileCount) tiles, \(deck.knobCount) knobs, \(deck.buttonCount) round buttons."
+                            : "The window mirrors your device: \(deck.tileCount) keys in a \(deck.tileColumns)x\(deck.tileRows) grid.")
                     note("The old Loupedeck software must not be running; it holds the device hostage. Quit it or uninstall it.")
                 }
 
@@ -24,17 +32,21 @@ struct HelpView: View {
                     bullet("Press Apply; the device redraws instantly.")
                 }
 
+                if deck.hasKnobs {
                 section("Knobs", icon: "dial.medium") {
                     bullet("Knobs live in the two side columns; K0 to K2 on the left, K3 to K5 on the right, top to bottom.")
                     bullet("Each knob has three actions: turn right, turn left, and press.")
                     bullet("A knob's label and icon draw on the screen strip next to it.")
                     tip("Classic setup: volume up on right turn, volume down on left turn, mute on press.")
                 }
+                }
 
+                if deck.buttonCount > 0 {
                 section("Physical Buttons", icon: "circle.grid.2x1.fill") {
                     bullet("The eight round buttons under the screen; click one in the window to assign its action.")
                     bullet("Buttons 2 through 8 have color LEDs; pick a color in the editor.")
                     bullet("Button 1's LED is the device status light; the device controls it, not us.")
+                }
                 }
 
                 section("Behaviors", icon: "arrow.triangle.2.circlepath") {
