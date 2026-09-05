@@ -120,14 +120,21 @@ media keys need it.
 ./scripts/dev.sh
 ```
 
-Builds, installs to `/Applications`, and relaunches. That is the whole loop
-while working on the app; pass `release` for an optimised build.
+Builds and relaunches the app from `dist/`. That is the whole loop while
+working on it; pass `release` for an optimised build.
 
-Always run the copy in `/Applications` rather than one left in `dist/`. macOS
-ties Accessibility and Automation grants to an app's path as well as its
-signature, so two copies are two different apps as far as permissions are
-concerned — the symptom is a permission that reads as enabled in System
-Settings while the app insists it is missing.
+To have it install to `/Applications` and run from there instead, opt in once:
+
+```sh
+echo 'INSTALL=1' > scripts/dev.local     # git-ignored, personal
+```
+
+Either location works. What does not work is mixing them: macOS ties
+Accessibility and Automation grants to an app's path as well as its signature,
+so a copy in `dist/` and a copy in `/Applications` are two different apps as
+far as permissions are concerned. The symptom is a permission that reads as
+enabled in System Settings while the app insists it is missing. Pick one and
+stay with it.
 
 The steps individually, if you want them:
 
