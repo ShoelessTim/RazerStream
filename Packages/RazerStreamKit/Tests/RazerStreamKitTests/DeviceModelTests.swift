@@ -212,3 +212,34 @@ extension OriginalDeckRegressionTests {
         XCTAssertEqual(x.tileLayout.safeInset, 10)
     }
 }
+
+extension OriginalDeckRegressionTests {
+
+    /// Knob zones used to be placed as x = 0 for knobs 0-2 and
+    /// x = centerXOffset + centerWidth (420) for 3-5, y = (i % 3) * 90,
+    /// each 60x90.
+    func testKnobZoneRectsMatchTheOldFormula() {
+        for i in 0..<6 {
+            guard let r = deck.knobZoneRect(i) else { return XCTFail("no zone for \(i)") }
+            XCTAssertEqual(r.x, i < 3 ? 0 : 420, "knob \(i) x")
+            XCTAssertEqual(r.y, (i % 3) * 90, "knob \(i) y")
+            XCTAssertEqual(r.w, 60)
+            XCTAssertEqual(r.h, 90)
+        }
+        XCTAssertNil(deck.knobZoneRect(6))
+        XCTAssertNil(deck.knobZoneRect(-1))
+    }
+}
+
+/// The page-sizing floor that keeps saved profiles readable by older builds.
+final class TileCountBoundsTests: XCTestCase {
+
+    func testMinAndMaxSpanTheSupportedDecks() {
+        XCTAssertEqual(DeviceModel.minTileCount, 12, "the 4x3 deck")
+        XCTAssertEqual(DeviceModel.maxTileCount, 15, "the 5x3 deck")
+        for model in DeviceModel.all {
+            XCTAssertGreaterThanOrEqual(model.tileCount, DeviceModel.minTileCount)
+            XCTAssertLessThanOrEqual(model.tileCount, DeviceModel.maxTileCount)
+        }
+    }
+}

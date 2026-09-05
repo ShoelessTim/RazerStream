@@ -133,6 +133,15 @@ public final class RazerStreamDevice: @unchecked Sendable {
 
     public func send(_ command: DeviceCommand) throws {
         let (cmd, payload) = command.encode()
+
+        // A framebuffer write with no payload has no display id and no
+        // coordinates, so it is a malformed FRAMEBUFF followed by a DRAW.
+        // The device's parser is not robust to that — a truncated frame wedges
+        // it until a replug — and nothing legitimate produces one, so drop it
+        // rather than put it on the wire. `setTileImage` encodes empty for a
+        // tile the deck does not have.
+        if case .frameBuffer = cmd, payload.isEmpty { return }
+
         let id = nextTxID()
 
         var message = Data(capacity: 3 + payload.count)

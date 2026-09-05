@@ -148,6 +148,8 @@ public final class SerialTransport {
     private var writeFD: Int32 = -1
     private var readThread: Thread?
     private var keepReading = false
+    /// Serialises whole frames onto the port; see `write(_:)`.
+    private let writeLock = NSLock()
 
     /// Opens the serial port (separate read and write descriptors) and
     /// configures termios.
@@ -269,14 +271,38 @@ public final class SerialTransport {
 
     // MARK: - Write
 
+    /// Writes one complete frame, serialised against other writers.
+    ///
+    /// Both properties matter, because the device parses a byte stream with no
+    /// resynchronisation: a frame that arrives interleaved with another, or
+    /// truncated, wedges it until the USB cable is pulled.
+    ///
+    /// Callers are genuinely concurrent — the page push, LED writes,
+    /// brightness, the liveness ping and direct UI previews all run on their
+    /// own tasks — and a tile frame is around 18KB, so a short 9-byte command
+    /// landing inside one is not hypothetical. `Darwin.write` is also free to
+    /// accept fewer bytes than asked, which the previous version silently
+    /// discarded by only checking for a negative result.
     public func write(_ data: Data) throws {
+        writeLock.lock()
+        defer { writeLock.unlock() }
         guard writeFD >= 0 else { throw TransportError.notOpen }
-        let written = data.withUnsafeBytes { ptr -> Int in
-            guard let base = ptr.baseAddress else { return 0 }
-            return Darwin.write(writeFD, base, data.count)
-        }
-        if written < 0 {
-            throw TransportError.writeFailed(errno)
+
+        try data.withUnsafeBytes { raw in
+            guard var cursor = raw.baseAddress else { return }
+            var remaining = raw.count
+            while remaining > 0 {
+                guard writeFD >= 0 else { throw TransportError.notOpen }
+                let n = Darwin.write(writeFD, cursor, remaining)
+                if n > 0 {
+                    cursor = cursor.advanced(by: n)
+                    remaining -= n
+                } else if n < 0 && errno == EINTR {
+                    continue                      // interrupted, not failed
+                } else {
+                    throw TransportError.writeFailed(errno)
+                }
+            }
         }
     }
 

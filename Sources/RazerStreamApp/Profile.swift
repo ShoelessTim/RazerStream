@@ -283,6 +283,31 @@ struct Page: Codable, Equatable, Identifiable {
             .padded(to: DeviceModel.maxButtonCount, with: ButtonConfig())
     }
 
+    // Declared explicitly: supplying both `init(from:)` and `encode(to:)`
+    // stops Swift synthesising these.
+    private enum CodingKeys: String, CodingKey { case id, name, tiles, knobs, buttons }
+
+    /// Trims unused trailing tiles before writing, down to a floor of the
+    /// smallest deck's tile count.
+    ///
+    /// Pages are held at the largest deck's size in memory, but writing that
+    /// out unconditionally would change the file for every existing user,
+    /// including those who never touch the extra keys. An older build has no
+    /// padding logic and would happily push a 13th tile to a 4x3 deck, landing
+    /// it off the bottom of the panel. Trimming keeps those files byte-for-byte
+    /// what they were; the floor keeps them long enough that an older build
+    /// still finds every index it expects.
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(name, forKey: .name)
+        try c.encode(tiles.trimmingTrailing(TileConfig(), floor: DeviceModel.minTileCount),
+                     forKey: .tiles)
+        try c.encode(knobs, forKey: .knobs)
+        try c.encode(buttons, forKey: .buttons)
+    }
+
+
     init(id: UUID = UUID(), name: String = "Page",
          tiles: [TileConfig] = Array(repeating: TileConfig(), count: DeviceModel.maxTileCount),
          knobs: [KnobConfig] = Array(repeating: KnobConfig(), count: DeviceModel.maxKnobCount),
@@ -295,14 +320,6 @@ struct Page: Codable, Equatable, Identifiable {
     }
 }
 
-extension Array {
-    /// Self, extended with `filler` until it is at least `count` long. Never
-    /// truncates: a longer array (a profile from a deck with more controls)
-    /// keeps everything it has.
-    func padded(to count: Int, with filler: Element) -> [Element] {
-        self.count >= count ? self : self + Array(repeating: filler, count: count - self.count)
-    }
-}
 
 // MARK: - Profile: a set of pages + device settings
 

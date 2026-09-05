@@ -156,6 +156,12 @@ public struct DeviceModel: Sendable, Equatable, Identifiable {
         buttonCount > 1 ? 1..<buttonCount : 0..<0
     }
 
+    /// Returns (col, row) for a tile index in this deck's grid.
+    func gridPosition(forTile index: Int) -> (col: Int, row: Int)? {
+        guard index >= 0, index < tileCount else { return nil }
+        return (col: index % tileColumns, row: index / tileColumns)
+    }
+
     /// SET_COLOR id for physical button `index`.
     public func buttonColorID(_ index: Int) -> UInt8? {
         guard index >= 0, index < buttonCount else { return nil }
@@ -289,6 +295,10 @@ public extension DeviceModel {
     /// Largest tile count across all supported decks. Pages are sized to this
     /// so a profile can move between decks without losing configuration.
     static let maxTileCount: Int = all.map(\.tileCount).max() ?? 0
+    /// The smallest tile count across supported decks. Used as the floor when
+    /// trimming a saved page, so the file stays readable by a build that only
+    /// knows about the smaller deck.
+    static let minTileCount: Int = all.map(\.tileCount).min() ?? 0
     static let maxKnobCount: Int = all.map(\.knobCount).max() ?? 0
     static let maxButtonCount: Int = all.map(\.buttonCount).max() ?? 0
 }
