@@ -508,10 +508,7 @@ final class DeviceManager: ObservableObject {
             tile: index,
             rgb565: TileRenderer.render(tile, width: device.model.tileWidth,
                                                height: device.model.tileHeight,
-                                               safeInset: device.model.contentInset,
-                                               iconInset: device.model.iconInset,
-                                               labelBand: device.model.labelBandHeight,
-                                               offsetY: device.model.contentOffsetY, toggledOn: isOn)
+                                               layout: device.model.tileLayout, toggledOn: isOn)
         ))
     }
 
@@ -646,10 +643,7 @@ final class DeviceManager: ObservableObject {
                     tile: i,
                     rgb565: TileRenderer.render(page.tiles[i], width: model.tileWidth,
                                                        height: model.tileHeight,
-                                                       safeInset: model.contentInset,
-                                                       iconInset: model.iconInset,
-                                                       labelBand: model.labelBandHeight,
-                                                       offsetY: model.contentOffsetY, toggledOn: isOn)
+                                                       layout: model.tileLayout, toggledOn: isOn)
                 ))
                 try? await Task.sleep(for: .milliseconds(60))
             }

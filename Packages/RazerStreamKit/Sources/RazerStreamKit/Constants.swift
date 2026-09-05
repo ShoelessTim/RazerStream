@@ -4,14 +4,11 @@ import Foundation
 
 // MARK: - Device Identity
 
+/// Identity and protocol values shared by every deck in the family. What an
+/// individual deck *has* — panel size, tile grid, knobs, LEDs — lives on
+/// `DeviceModel`, since the supported decks share almost none of it.
 public enum RazerStreamController {
     public static let vendorID: UInt16 = 0x1532
-
-    /// Product IDs, kept for discovery. Everything about what a deck actually
-    /// has — screen size, tile grid, knobs, LEDs — lives on DeviceModel,
-    /// because the two decks share almost none of it.
-    public static let productID: UInt16 = DeviceModel.streamController.productID
-    public static let productIDX: UInt16 = DeviceModel.streamControllerX.productID
 
     /// One display ID ("\x00M") covers the whole panel on both decks;
     /// coordinates select the region.

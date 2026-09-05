@@ -18,38 +18,6 @@ public final class SerialTransport {
 
     // MARK: - Device Discovery
 
-    /// Returns the /dev/cu.* path for the first matching Razer Stream Controller.
-    public static func findDevice(
-        vendorID: UInt16 = RazerStreamController.vendorID,
-        productID: UInt16 = RazerStreamController.productID
-    ) throws -> String {
-        let matchingDict = IOServiceMatching(kIOSerialBSDServiceValue)
-        var iterator: io_iterator_t = 0
-        let result = IOServiceGetMatchingServices(kIOMainPortDefault, matchingDict, &iterator)
-        guard result == KERN_SUCCESS else {
-            throw TransportError.iokit("IOServiceGetMatchingServices failed: \(result)")
-        }
-        defer { IOObjectRelease(iterator) }
-
-        while case let service = IOIteratorNext(iterator), service != IO_OBJECT_NULL {
-            defer { IOObjectRelease(service) }
-
-            // Walk up the parent tree to find the USB device with our VID/PID
-            guard matchesVIDPID(service: service, vendorID: vendorID, productID: productID) else {
-                continue
-            }
-
-            // Get the BSD path (e.g. /dev/cu.usbmodem14401)
-            if let path = serialBSDPath(for: service) {
-                return path
-            }
-        }
-
-        throw TransportError.deviceNotFound(
-            "No Razer Stream Controller found (VID=0x\(String(vendorID, radix: 16)) PID=0x\(String(productID, radix: 16)))"
-        )
-    }
-
     /// A USB serial device seen on this Mac, whether or not it is one we know
     /// how to drive.
     public struct DiscoveredDevice: Sendable, Equatable {
@@ -352,28 +320,6 @@ public final class SerialTransport {
 
     // MARK: - IOKit helpers
 
-    private static func matchesVIDPID(service: io_object_t, vendorID: UInt16, productID: UInt16) -> Bool {
-        var parent: io_object_t = IO_OBJECT_NULL
-        var current = service
-        IOObjectRetain(current)
-        defer { IOObjectRelease(current) }
-
-        // Walk up the IORegistry tree to find the USB device node
-        while true {
-            let vid = ioRegistryInteger(service: current, key: "idVendor")
-            let pid = ioRegistryInteger(service: current, key: "idProduct")
-            if let vid = vid, let pid = pid {
-                return UInt16(vid) == vendorID && UInt16(pid) == productID
-            }
-            guard IORegistryEntryGetParentEntry(current, kIOServicePlane, &parent) == KERN_SUCCESS,
-                  parent != IO_OBJECT_NULL else {
-                break
-            }
-            IOObjectRelease(current)
-            current = parent
-        }
-        return false
-    }
 
     private static func serialBSDPath(for service: io_object_t) -> String? {
         let key = kIOCalloutDeviceKey as CFString

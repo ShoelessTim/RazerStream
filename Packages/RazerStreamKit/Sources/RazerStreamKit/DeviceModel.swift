@@ -46,38 +46,9 @@ public struct DeviceModel: Sendable, Equatable, Identifiable {
     public let tileWidth: Int
     public let tileHeight: Int
 
-    /// Pixels around each cell that the hardware hides from view.
-    ///
-    /// The Stream Controller X's keys are physical caps sitting over one shared
-    /// LCD, and each cap's rim crops the cell it covers. Measured head-on by
-    /// stepping a 3px bar in from each edge across the middle row: at 5px in
-    /// the bar is hidden on the bottom, left and right edges, at 8px it is
-    /// visible, so about 7px is lost on each of those. The top reads under
-    /// 2px, which is likely the camera still sitting slightly high; 8 is used
-    /// on all four edges since a margin that is too generous only costs a few
-    /// pixels of canvas, while one that is too small hides content outright.
-    /// The original deck is a bare touchscreen with nothing covering it.
-    public let contentInset: Int
+    /// How a tile is composed for this deck. See `TileLayout`.
+    public let tileLayout: TileLayout
 
-    /// How far an icon is inset from the edge of its cell, and how much room
-    /// is reserved under it for a label.
-    ///
-    /// These are per-device rather than fixed so the original deck keeps the
-    /// exact composition it shipped with (icon inset 18, no reserved band —
-    /// the values its rendering has always used) while the X gets the layout
-    /// its keycaps need. Nobody working on this repo is likely to own both
-    /// decks, so the safe default for hardware that cannot be tested is to
-    /// change nothing about it.
-    public let iconInset: Int
-    public let labelBandHeight: Int
-
-    /// Pixels to shift a tile's content up within its cell.
-    ///
-    /// The grid itself is correct, but the keycap aperture does not sit
-    /// centred on the cell beneath it: content drawn dead centre reads low.
-    /// This nudges what is drawn without moving the cell, so the grid maths
-    /// stays exact. Zero on a bare touchscreen.
-    public let contentOffsetY: Int
     public let tileColumns: Int
     public let tileRows: Int
     /// X of the tile grid's left edge in the unified display space. The
@@ -192,6 +163,68 @@ public struct DeviceModel: Sendable, Equatable, Identifiable {
     }
 }
 
+/// Everything about composing a tile that is a property of the hardware rather
+/// than of the design.
+///
+/// The original deck is a bare touchscreen: what is drawn is what is seen, so
+/// its corrections are zero. The Stream Controller X's keys are physical caps
+/// over one shared LCD, which both crops and displaces what sits beneath them.
+public struct TileLayout: Equatable, Sendable {
+
+    /// Pixels around the cell that the hardware hides from view.
+    ///
+    /// Measure this by stepping a bar in from both opposing edges of the SAME
+    /// key and averaging, so the viewing angle cancels: measuring one edge on
+    /// one row and the opposite edge on another does not cancel and gives
+    /// nonsense. On the X the near edge reads under 4 and the far edge 16-20
+    /// vertically (about 10), under 4 against 8-12 horizontally (about 6). 10
+    /// is used, since a slightly generous margin costs a few pixels of canvas
+    /// while too small a one hides content outright.
+    public let safeInset: Int
+
+    /// Pixels to shift content up within the cell, without moving the cell.
+    ///
+    /// The grid maths is exact; the keycap aperture simply does not sit
+    /// centred over its cell, so content drawn dead centre reads low.
+    public let offsetY: Int
+
+    /// How far an icon is held off the cell edge.
+    public let iconInset: Int
+
+    /// Height reserved beneath an icon for its label, or 0 to let the icon use
+    /// the whole cell.
+    ///
+    /// The original deck uses 0 with `iconInset` 18 because that is the
+    /// composition it has always drawn, and nobody working on this repo is
+    /// likely to own one to check a change against. The X reserves a band so
+    /// its labels clear the keycap rim.
+    public let labelBand: Int
+
+    public init(safeInset: Int = 0, offsetY: Int = 0,
+                iconInset: Int = 18, labelBand: Int = 0) {
+        self.safeInset = safeInset
+        self.offsetY = offsetY
+        self.iconInset = iconInset
+        self.labelBand = labelBand
+    }
+
+    /// A bare screen: draw exactly what was composed, correct nothing.
+    public static let bareScreen = TileLayout()
+
+    /// The same composition, minus the corrections that only mean something
+    /// against real hardware.
+    ///
+    /// The window mirror wants the tile the deck *shows*, not the deck's
+    /// compensation for its own keycaps: `offsetY` exists to counter an
+    /// aperture the screen does not have, so applying it there would displace
+    /// the mirror too and leave the two disagreeing. The composition values
+    /// stay, since those are what make the two look alike.
+    public var asDrawnOnScreen: TileLayout {
+        TileLayout(safeInset: safeInset, offsetY: 0,
+                   iconInset: iconInset, labelBand: labelBand)
+    }
+}
+
 // MARK: - The supported decks
 
 public extension DeviceModel {
@@ -207,10 +240,7 @@ public extension DeviceModel {
         displayHeight: 270,
         tileWidth: 90,
         tileHeight: 90,
-        contentInset: 0,
-        iconInset: 18,
-        labelBandHeight: 0,
-        contentOffsetY: 0,
+        tileLayout: .bareScreen,
         tileColumns: 4,
         tileRows: 3,
         tileOriginX: 60,
@@ -235,10 +265,7 @@ public extension DeviceModel {
         displayHeight: 288,
         tileWidth: 96,
         tileHeight: 96,
-        contentInset: 10,
-        iconInset: 6,
-        labelBandHeight: 16,
-        contentOffsetY: 10,
+        tileLayout: TileLayout(safeInset: 10, offsetY: 10, iconInset: 6, labelBand: 16),
         tileColumns: 5,
         tileRows: 3,
         tileOriginX: 0,

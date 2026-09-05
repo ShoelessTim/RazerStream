@@ -150,8 +150,9 @@ final class OriginalDeckRegressionTests: XCTestCase {
     /// The X needed two physical corrections; neither may touch this deck,
     /// whose screen is bare glass with nothing covering it.
     func testNoKeycapCompensationOnATouchscreen() {
-        XCTAssertEqual(deck.contentInset, 0)
-        XCTAssertEqual(deck.contentOffsetY, 0)
+        XCTAssertEqual(deck.tileLayout.safeInset, 0)
+        XCTAssertEqual(deck.tileLayout.offsetY, 0)
+        XCTAssertEqual(deck.tileLayout, .bareScreen)
     }
 
     /// Tile n used to be drawn at x = 60 + (n % 4) * 90, y = (n / 4) * 90.
@@ -201,12 +202,13 @@ extension OriginalDeckRegressionTests {
     /// insets less because its keycaps hide the cell edges; that must not
     /// leak back onto a deck whose screen is bare glass.
     func testTileCompositionIsUnchanged() {
-        XCTAssertEqual(deck.iconInset, 18)
-        XCTAssertEqual(deck.labelBandHeight, 0)
+        XCTAssertEqual(deck.tileLayout.iconInset, 18)
+        XCTAssertEqual(deck.tileLayout.labelBand, 0)
 
         let x = DeviceModel.streamControllerX
-        XCTAssertEqual(x.iconInset, 6)
-        XCTAssertEqual(x.labelBandHeight, 16)
-        XCTAssertEqual(x.contentOffsetY, 10)
+        XCTAssertEqual(x.tileLayout.iconInset, 6)
+        XCTAssertEqual(x.tileLayout.labelBand, 16)
+        XCTAssertEqual(x.tileLayout.offsetY, 10)
+        XCTAssertEqual(x.tileLayout.safeInset, 10)
     }
 }
