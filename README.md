@@ -117,13 +117,51 @@ media keys need it.
 ## Build and run
 
 ```sh
+./scripts/dev.sh
+```
+
+Builds, installs to `/Applications`, and relaunches. That is the whole loop
+while working on the app; pass `release` for an optimised build.
+
+Always run the copy in `/Applications` rather than one left in `dist/`. macOS
+ties Accessibility and Automation grants to an app's path as well as its
+signature, so two copies are two different apps as far as permissions are
+concerned — the symptom is a permission that reads as enabled in System
+Settings while the app insists it is missing.
+
+The steps individually, if you want them:
+
+```sh
 swift build -c release
 ./scripts/make_app.sh release install
 open /Applications/RazerStream.app
 ```
 
 `make_app.sh` assembles a signed `RazerStream.app`. Passing `install` copies it
-to `/Applications`. Keystrokes and media keys need the macOS Accessibility
+to `/Applications`.
+
+### Signing, and why it matters for permissions
+
+The app drives other apps through AppleScript, which needs the
+`com.apple.security.automation.apple-events` entitlement — `make_app.sh`
+applies it on every signing path. Without it, "Run script" actions calling
+`osascript` fail from the app while working fine from a terminal, because the
+app is the responsible process for Apple Events its child scripts send.
+
+Signing falls back through Developer ID, then any development certificate,
+then ad hoc. Ad hoc produces a different identity on every build, so macOS
+treats each build as a new app and the permission grants go stale. Creating a
+self-signed certificate named `RazerStream Dev` in the login keychain (Keychain
+Access, Certificate Assistant, "Code Signing" type) gives a stable identity and
+avoids the re-granting.
+
+If a grant does go stale, clearing it properly takes more than the minus button
+in System Settings:
+
+```sh
+tccutil reset Accessibility org.community.razerstream
+tccutil reset AppleEvents org.community.razerstream
+``` Keystrokes and media keys need the macOS Accessibility
 permission; the app shows a prompt and a status chip when it is missing.
 
 There is also a small CLI for poking at the hardware:

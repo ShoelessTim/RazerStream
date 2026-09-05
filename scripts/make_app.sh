@@ -87,20 +87,40 @@ PLIST
 #  2. Apple Development or the local self-signed cert; stable grant, dev only
 #  3. ad hoc; grant resets every build
 ENTITLEMENTS="$ROOT/scripts/RazerStream.entitlements"
-DEVID=$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Developer ID Application/ {print $2; exit}')
-DEVCERT=$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/RazerStream Dev|Apple Development/ {print $2; exit}')
 
+# Identities are selected by SHA-1 hash, not by name. Names are not unique —
+# a machine can carry several "Apple Development" certificates, including
+# expired or revoked ones — and codesign refuses an ambiguous name outright.
+# Revoked and invalid certificates are filtered out for the same reason.
+VALID=$(security find-identity -v -p codesigning 2>/dev/null | grep -v 'CSSMERR')
+DEVID=$(printf '%s\n' "$VALID" | awk '/Developer ID Application/ {print $2; exit}')
+DEVCERT=$(printf '%s\n' "$VALID" | awk '/RazerStream Dev/ {print $2; exit}')
+[ -z "$DEVCERT" ] && DEVCERT=$(printf '%s\n' "$VALID" | awk '/Apple Development/ {print $2; exit}')
+
+# Entitlements are applied on every path, not just for distribution. The app
+# drives System Events through AppleScript, which needs
+# com.apple.security.automation.apple-events; without it "Run script" actions
+# that call osascript fail from the app while working fine from a terminal,
+# because the app is the responsible process for the Apple Events its child
+# processes send.
 if [ -n "$DEVID" ]; then
     echo "Signing with Developer ID (hardened runtime): $DEVID"
     codesign --force --deep --options runtime \
         --entitlements "$ENTITLEMENTS" \
         --sign "$DEVID" "$APP"
 elif [ -n "$DEVCERT" ]; then
-    echo "Signing with: $DEVCERT"
-    codesign --force --sign "$DEVCERT" "$APP"
+    echo "Signing with development certificate: $DEVCERT"
+    codesign --force --deep \
+        --entitlements "$ENTITLEMENTS" \
+        --sign "$DEVCERT" "$APP"
 else
-    echo "Signing ad hoc; Accessibility will need a re-grant after each update"
-    codesign --force --sign - "$APP"
+    echo "Signing ad hoc. The signature changes on every build, so macOS treats"
+    echo "each one as a new app: Accessibility and Automation grants must be"
+    echo "re-granted after each rebuild. A self-signed certificate named"
+    echo "'RazerStream Dev' in the login keychain avoids that."
+    codesign --force --deep \
+        --entitlements "$ENTITLEMENTS" \
+        --sign - "$APP"
 fi
 
 echo "Done: $APP"
