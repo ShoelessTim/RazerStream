@@ -1,0 +1,30 @@
+name: Desktop
+
+on:
+  push:
+    branches: ["main"]
+    paths: ["desktop/**", ".github/workflows/desktop.yml"]
+  pull_request:
+    paths: ["desktop/**", ".github/workflows/desktop.yml"]
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-15, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: desktop
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked
+      - run: cargo build --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rstream-desktop-${{ matrix.os }}
+          path: |
+            desktop/target/release/rstream-desktop
+            desktop/target/release/rstream-desktop.exe
+          retention-days: 14

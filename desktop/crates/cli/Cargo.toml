@@ -1,0 +1,12 @@
+[package]
+name = "rstream-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+deck = { path = "../deck" }
+games = { path = "../games" }
+embedded-graphics = "0.8"
+png = "0.17"
