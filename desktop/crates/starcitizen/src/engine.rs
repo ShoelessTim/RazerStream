@@ -1,7 +1,7 @@
 //! Turns deck input into key presses and decides what each key shows. It is
 //! one way: game state only ever changes how keys look, never what is sent.
 
-use crate::feed::Ship;
+use crate::feed::{Mode, Ship};
 use crate::keys::{Code, Stroke};
 use crate::layout::{hex, Act, Key, Layout};
 use crate::looks::{self, Look};
@@ -28,6 +28,8 @@ pub enum State {
     On,
     Off,
     Warning,
+    /// No key bound yet.
+    Unset,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -35,6 +37,10 @@ pub struct TileView {
     pub label: String,
     pub state: State,
     pub look: Look,
+    /// 0 to 1, drawn as a bar.
+    pub gauge: Option<f32>,
+    /// A short line under the name.
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -58,6 +64,7 @@ pub struct Engine {
     ship: Option<Ship>,
     look: Look,
     look_seen: Option<Instant>,
+    mode: Option<Mode>,
 }
 
 impl Engine {
@@ -71,11 +78,20 @@ impl Engine {
             ship: None,
             look: looks::NEUTRAL,
             look_seen: None,
+            mode: None,
         }
     }
 
     pub fn page(&self) -> &str {
         &self.page
+    }
+
+    pub fn show_page(&mut self, page: &str) -> Result<(), String> {
+        if !self.layout.pages.contains_key(page) {
+            return Err(format!("no page called {page:?}"));
+        }
+        self.page = page.to_owned();
+        Ok(())
     }
 
     /// Takes the latest feed reading; None when there is no fresh ship.
@@ -86,7 +102,21 @@ impl Engine {
         } else if self.look_seen.is_none_or(|t| now.duration_since(t) > LOOK_LINGERS) {
             self.look = looks::NEUTRAL;
         }
+        // Follow the game into a mode once, when it changes, so a page
+        // picked by hand afterwards stays put.
+        let mode = self.ship_mode(&ship);
+        if mode != self.mode {
+            let name = mode.and_then(|m| serde_json::to_value(m).ok()).and_then(|v| v.as_str().map(str::to_owned));
+            if let Some(page) = name.and_then(|n| self.layout.follow.get(&n)) {
+                self.page = page.clone();
+            }
+            self.mode = mode;
+        }
         self.ship = ship;
+    }
+
+    fn ship_mode(&self, ship: &Option<Ship>) -> Option<Mode> {
+        ship.as_ref().and_then(Ship::mode)
     }
 
     pub fn handle(&mut self, event: &Event, out: &mut impl Output) {
@@ -173,6 +203,7 @@ impl Engine {
             Act::Wheel { step } => out.wheel(*step),
             Act::AppVolume { app, step } => out.app_volume(app, *step),
             Act::SameAsKey { key: n } => self.press_key(n - 1, holder, out),
+            Act::Unset | Act::Show => {}
         }
     }
 
@@ -212,6 +243,7 @@ impl Engine {
         let key = self.layout.pages[&self.page].keys[index].as_ref()?;
         let warning = key.shows.filter(|s| Ship::is_warning(*s));
         let state = match (&key.act, warning, &self.ship) {
+            (Act::Unset, _, _) => State::Unset,
             (_, Some(s), Some(ship)) if ship.shows(s) => State::Warning,
             (Act::Toggle { .. } | Act::Either { .. }, _, _) => {
                 if self.lit(index, key) {
@@ -222,7 +254,16 @@ impl Engine {
             }
             _ => State::Plain,
         };
-        Some(TileView { label: key.label.clone(), state, look: self.look })
+        let ship = self.ship.as_ref();
+        let detail = match (state, key.count.and_then(|c| ship?.count(c))) {
+            // A gauge already fills the space; the dim colours say unset.
+            (State::Unset, _) if key.gauge.is_some() => None,
+            (State::Unset, _) => Some("no key yet".to_owned()),
+            (_, Some(n)) => Some(n.to_string()),
+            _ => None,
+        };
+        let gauge = key.gauge.and_then(|g| ship?.gauge(g));
+        Some(TileView { label: key.label.clone(), state, look: self.look, gauge, detail })
     }
 
     pub fn strip(&self, right: bool) -> StripView {
@@ -231,9 +272,14 @@ impl Engine {
     }
 
     /// Lights for physical buttons 2 to 8; the first is the deck's own.
-    pub fn button_lights(&self) -> Vec<(u8, [u8; 3])> {
+    /// While a missile is locked on, they flash red with `blink`.
+    pub fn button_lights(&self, blink: bool) -> Vec<(u8, [u8; 3])> {
+        let alarm = self.ship.as_ref().is_some_and(|s| s.shows(crate::feed::Signal::MissileIncoming));
         (1..8)
             .map(|i| {
+                if alarm {
+                    return (i as u8 + 1, if blink { [214, 28, 28] } else { [0; 3] });
+                }
                 let b = self.layout.buttons[i].as_ref();
                 let here = b.and_then(|b| b.page.as_ref()) == Some(&self.page);
                 let rgb = match b {
@@ -374,6 +420,44 @@ mod tests {
         assert_eq!(e.tile(1).unwrap().look.name, "Drake");
         e.set_ship(None, now + Duration::from_secs(6));
         assert_eq!(e.tile(1).unwrap().look.name, "Neutral");
+    }
+
+    #[test]
+    fn page_follows_the_game_once() {
+        let (mut e, mut n) = (engine(), Notebook::default());
+        let now = Instant::now();
+        let guns = r#"{"t":1000000,"vehicle.state.class_name":"AEGS_Gladius","actor.state.operator_mode":3}"#;
+        e.set_ship(ship(guns), now);
+        assert_eq!(e.page(), "Targeting");
+        // Picking a page by hand sticks while the mode stays the same.
+        e.handle(&Event::Button { id: 7, pressed: true }, &mut n);
+        e.set_ship(ship(guns), now);
+        assert_eq!(e.page(), "Flight");
+        e.set_ship(ship(r#"{"t":1000000,"vehicle.state.class_name":"MISC_Prospector","actor.state.operator_mode":7}"#), now);
+        assert_eq!(e.page(), "Mining");
+        assert!(n.0.is_empty());
+    }
+
+    #[test]
+    fn targeting_page_shows_live_readings() {
+        let mut e = engine();
+        e.set_ship(
+            ship(r#"{"t":1000000,"vehicle.state.class_name":"AEGS_Gladius","vehicle.state.shields.faces":[0.9,0.5,0.25,1.0],
+                    "weapons.countermeasures.type":[1,2],"weapons.countermeasures.amount":[12,6],"vehicle.state.annunciators.misl":5}"#),
+            Instant::now(),
+        );
+        assert_eq!(e.page(), "Flight");
+        let mut n = Notebook::default();
+        e.handle(&Event::Button { id: 11, pressed: true }, &mut n);
+        assert_eq!(e.page(), "Targeting");
+        let tiles: Vec<_> = (0..12).map(|i| e.tile(i).unwrap()).collect();
+        let by = |l: &str| tiles.iter().find(|t| t.label == l).unwrap().clone();
+        assert_eq!(by("Shield Back").gauge, Some(0.5));
+        assert_eq!(by("Decoy").detail.as_deref(), Some("12"));
+        assert_eq!(by("Noise").state, State::Warning);
+        // Missile alarm: buttons flash red.
+        assert!(e.button_lights(true).iter().all(|(_, c)| *c == [214, 28, 28]));
+        assert!(e.button_lights(false).iter().all(|(_, c)| *c == [0; 3]));
     }
 
     #[test]

@@ -29,8 +29,12 @@ Loupedeck software: pages of keys and dials from a layout file
 presses, one per deliberate press. While you fly, the keys take on the colours,
 frame and lettering of the ship's maker, and toggle keys show the ship's real
 state (gear, lights, VTOL, doors, power, quantum, missile warning) from a
-telemetry file on the same PC. It never talks to the game and never presses
-anything on its own.
+telemetry file on the same PC. The Targeting page adds live shield bars per
+face, hull health, decoy and noise counts, and the round buttons flash red
+while a missile is locked on. Switching to guns or missiles in the game moves
+the deck to Targeting, and mining or scanning moves it to Mining; it only
+changes the screen. It never talks to the game and never presses anything on
+its own. Keys marked `unset` in the layout show dimmed until a key is chosen.
 
 ```sh
 cargo run -p starcitizen -- check                 # load the layout, report mistakes
@@ -39,7 +43,8 @@ cargo run -p starcitizen -- run                   # drive the deck (Windows send
 ```
 
 Close the Logitech software first: only one program can hold the deck. Not
-built yet: per-app volume dials (game, Discord), key icons.
+built yet: per-app volume dials (game, Discord), key icons, a target-info
+key (the game's feed does not report targets).
 
 Unofficial; not affiliated with or endorsed by Cloud Imperium Games. It uses no
 game artwork, logos or fonts and no Cloud Imperium SDK code.

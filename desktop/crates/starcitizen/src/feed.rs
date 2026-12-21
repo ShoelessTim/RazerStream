@@ -5,7 +5,7 @@
 //! is present means off. Enum numbers follow Cloud Imperium's published
 //! telemetry types.
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -29,7 +29,42 @@ pub enum Signal {
     MiningMode,
     ScanMode,
     MissileMode,
+    /// Guns (combat) operator mode.
+    GunMode,
+    GimbalsLocked,
     MissileIncoming,
+}
+
+/// A 0 to 1 reading drawn as a bar on a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Gauge {
+    ShieldFront,
+    ShieldBack,
+    ShieldLeft,
+    ShieldRight,
+    Shields,
+    Hull,
+}
+
+/// A number written under a key's name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Count {
+    Decoys,
+    Noise,
+}
+
+/// Operator modes that can move the deck to a page.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    Flight,
+    Guns,
+    Missiles,
+    Scanning,
+    Mining,
+    Quantum,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -81,11 +116,89 @@ impl Ship {
             Signal::Weapons => self.num("vehicle.state.power.weapons") > 0.0,
             Signal::DoorsOpen => self.num("vehicle.state.doors.open_state") as i64 == 1,
             Signal::MissileMode => operator == 5,
+            Signal::GunMode => operator == 3,
+            Signal::GimbalsLocked => self.num("weapons.settings.gimbals_locked") > 0.0,
             Signal::ScanMode => operator == 6,
             Signal::MiningMode => operator == 7,
             // 3 to 6 are the minor and major warnings.
             Signal::MissileIncoming => self.num("vehicle.state.annunciators.misl") >= 3.0,
         }
+    }
+
+    pub fn mode(&self) -> Option<Mode> {
+        Some(match self.num("actor.state.operator_mode") as i64 {
+            2 => Mode::Flight,
+            3 => Mode::Guns,
+            5 => Mode::Missiles,
+            6 => Mode::Scanning,
+            7 => Mode::Mining,
+            8 => Mode::Quantum,
+            _ => return None,
+        })
+    }
+
+    /// None when the ship has no such reading.
+    pub fn gauge(&self, gauge: Gauge) -> Option<f32> {
+        let faces = self.faces();
+        // Faces come front, back, left, right; a bubble shield has one and
+        // a front/back shield two.
+        let face = |i: usize| match faces.len() {
+            1 => faces.first().copied(),
+            2 if i < 2 => faces.get(i).copied(),
+            4 => faces.get(i).copied(),
+            _ => None,
+        };
+        let present = |k: &str| self.fields.contains_key(k);
+        match gauge {
+            Gauge::ShieldFront => face(0),
+            Gauge::ShieldBack => face(1),
+            Gauge::ShieldLeft => face(2),
+            Gauge::ShieldRight => face(3),
+            Gauge::Shields => (present("vehicle.state.shields.level") || !faces.is_empty())
+                .then(|| self.num("vehicle.state.shields.level") as f32),
+            Gauge::Hull => present("vehicle.state.health").then(|| self.num("vehicle.state.health") as f32),
+        }
+        .map(|v| v.clamp(0.0, 1.0))
+    }
+
+    /// Shield faces arrive as one number, a list, or packed floats in hex.
+    fn faces(&self) -> Vec<f32> {
+        match self.fields.get("vehicle.state.shields.faces") {
+            Some(Value::Number(n)) => vec![n.as_f64().unwrap_or(0.0) as f32],
+            Some(Value::Array(a)) => a.iter().filter_map(Value::as_f64).map(|v| v as f32).collect(),
+            Some(Value::String(hex)) if hex.len() % 8 == 0 => (0..hex.len() / 8)
+                .filter_map(|i| u32::from_str_radix(&hex[i * 8..i * 8 + 8], 16).ok())
+                .map(|v| f32::from_bits(v.swap_bytes()))
+                .collect(),
+            _ => vec![],
+        }
+    }
+
+    /// Charges left of one countermeasure kind, when the feed makes it clear.
+    pub fn count(&self, count: Count) -> Option<u32> {
+        let list = |k: &str| match self.fields.get(k) {
+            Some(Value::Array(a)) => a.iter().map(|v| v.as_f64().unwrap_or(0.0)).collect(),
+            Some(v) => vec![v.as_f64().unwrap_or(0.0)],
+            None => vec![],
+        };
+        let kinds = list("weapons.countermeasures.type");
+        let amounts = list("weapons.countermeasures.amount");
+        let wanted = match count {
+            Count::Decoys => 1.0,
+            Count::Noise => 2.0,
+        };
+        if kinds.is_empty() {
+            return None;
+        }
+        // An empty pod leaves its amount out, so pairs only line up when
+        // nothing is missing, or when every pod is empty.
+        if amounts.is_empty() {
+            return kinds.contains(&wanted).then_some(0);
+        }
+        if amounts.len() != kinds.len() {
+            return None;
+        }
+        Some(kinds.iter().zip(&amounts).filter(|(k, _)| **k == wanted).map(|(_, a)| *a as u32).sum())
     }
 
     /// Warning signals light red instead of in the ship's colours.
@@ -117,6 +230,37 @@ mod tests {
         assert!(ship.shows(Signal::MissileIncoming));
         // Missing means zero: VTOL retracted, engines off.
         assert!(!ship.shows(Signal::Vtol) && !ship.shows(Signal::Engines) && !ship.shows(Signal::NavMode));
+    }
+
+    #[test]
+    fn combat_readings() {
+        let (path, now) = write(
+            r#"{"t":1000000,"vehicle.state.class_name":"AEGS_Gladius","vehicle.state.shields.faces":"0000803f0000003f0000803e00000000",
+               "vehicle.state.health":0.75,"weapons.countermeasures.type":[1,2],"weapons.countermeasures.amount":[12,6],
+               "weapons.settings.gimbals_locked":true,"actor.state.operator_mode":3}"#,
+        );
+        let ship = read(&path, now).unwrap();
+        assert_eq!(ship.gauge(Gauge::ShieldFront), Some(1.0));
+        assert_eq!(ship.gauge(Gauge::ShieldBack), Some(0.5));
+        assert_eq!(ship.gauge(Gauge::ShieldLeft), Some(0.25));
+        assert_eq!(ship.gauge(Gauge::ShieldRight), Some(0.0));
+        assert_eq!(ship.gauge(Gauge::Hull), Some(0.75));
+        assert_eq!(ship.count(Count::Decoys), Some(12));
+        assert_eq!(ship.count(Count::Noise), Some(6));
+        assert!(ship.shows(Signal::GunMode) && ship.shows(Signal::GimbalsLocked));
+        assert_eq!(ship.mode(), Some(Mode::Guns));
+    }
+
+    #[test]
+    fn bubble_shield_and_unclear_counts() {
+        let (path, now) = write(
+            r#"{"t":1000000,"vehicle.state.class_name":"MISC_Prospector","vehicle.state.shields.faces":[0.4],
+               "weapons.countermeasures.type":[1,2],"weapons.countermeasures.amount":5}"#,
+        );
+        let ship = read(&path, now).unwrap();
+        assert_eq!(ship.gauge(Gauge::ShieldLeft), Some(0.4));
+        assert_eq!(ship.count(Count::Decoys), None);
+        assert_eq!(ship.gauge(Gauge::Hull), None);
     }
 
     #[test]

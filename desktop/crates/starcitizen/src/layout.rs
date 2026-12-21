@@ -1,7 +1,7 @@
 //! A layout file: pages of twelve keys and three left dials, plus the
 //! physical buttons and right dials shared by every page.
 
-use crate::feed::Signal;
+use crate::feed::{Count, Gauge, Mode, Signal};
 use crate::keys::Stroke;
 use serde::Deserialize;
 use std::collections::BTreeMap;
@@ -12,6 +12,9 @@ pub struct Layout {
     pub buttons: [Option<Button>; 8],
     pub right_dials: [Option<Dial>; 3],
     pub pages: BTreeMap<String, Page>,
+    /// Pages the deck moves to when you switch into a mode in the game.
+    #[serde(default)]
+    pub follow: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -29,6 +32,10 @@ pub struct Key {
     pub shows: Option<Signal>,
     /// Lighting one key in a group turns the others off.
     pub group: Option<String>,
+    /// A live bar along the bottom of the key.
+    pub gauge: Option<Gauge>,
+    /// A live number under the key's name.
+    pub count: Option<Count>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -65,6 +72,10 @@ pub enum Act {
     AppVolume { app: String, step: i32 },
     /// Does whatever key `key` (1 to 12) on the same page does.
     SameAsKey { key: usize },
+    /// Not bound yet: shows its name, sends nothing.
+    Unset,
+    /// A reading only, such as hull health; pressing does nothing.
+    Show,
 }
 
 impl Act {
@@ -90,6 +101,11 @@ impl Layout {
             self.pages.contains_key(name).then_some(()).ok_or(format!("no page called {name:?}"))
         };
         page(&self.start)?;
+        for (mode, p) in &self.follow {
+            serde_json::from_value::<Mode>(serde_json::Value::String(mode.clone()))
+                .map_err(|_| format!("follow: no game mode called {mode:?}"))?;
+            page(p)?;
+        }
         let mut acts: Vec<&Act> = vec![];
         for b in self.buttons.iter().flatten() {
             if let Some(p) = &b.page {
@@ -137,7 +153,7 @@ mod tests {
     #[test]
     fn tims_layout_loads() {
         let l = Layout::parse(include_str!("../layouts/tim.json")).unwrap();
-        assert_eq!(l.pages.len(), 4);
+        assert_eq!(l.pages.len(), 5);
         let flight = &l.pages["Flight"];
         assert_eq!(flight.keys[1].as_ref().unwrap().label, "Gear");
         assert_eq!(flight.keys.iter().flatten().count(), 12);

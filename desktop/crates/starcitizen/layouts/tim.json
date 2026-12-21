@@ -1,12 +1,13 @@
 {
   "about": "Tim's Star Citizen deck, copied from his Loupedeck profile on 2026-12-21. Keys run left to right, four per row. Key names are those in keys.rs.",
   "start": "Flight",
+  "follow": { "guns": "Targeting", "missiles": "Targeting", "mining": "Mining", "scanning": "Mining" },
   "buttons": [
     { "page": "Flight" },
     { "page": "Mining", "light": "AA3700" },
     { "page": "Cargo", "light": "AA3700" },
     { "page": "On Foot", "light": "AA3700" },
-    null,
+    { "page": "Targeting", "light": "AA3700" },
     null,
     { "do": "hold", "keys": "Escape" },
     { "do": "hold", "keys": "PrintScreen", "light": "AA3700" }
@@ -77,6 +78,27 @@
       "dials": [
         { "label": "Laser pwr", "left": { "do": "tap", "keys": "Num3" }, "right": { "do": "tap", "keys": "Num9" }, "press": { "do": "hold", "keys": "Decimal" } },
         { "label": "Scan ang", "left": { "do": "wheel", "step": -1 }, "right": { "do": "wheel", "step": 1 }, "press": { "do": "same_as_key", "key": 2 } },
+        { "label": "Speed lim", "left": { "do": "tap", "keys": "Num2" }, "right": { "do": "tap", "keys": "Num8" } }
+      ]
+    },
+    "Targeting": {
+      "keys": [
+        { "label": "Guns", "do": "unset", "shows": "gun_mode" },
+        { "label": "Missiles", "do": "toggle", "keys": "Oem5", "shows": "missile_mode" },
+        { "label": "Gimbal", "do": "toggle", "keys": "G", "shows": "gimbals_locked" },
+        { "label": "Look at Target", "do": "unset" },
+        { "label": "Shield Front", "do": "unset", "gauge": "shield_front" },
+        { "label": "Shield Back", "do": "unset", "gauge": "shield_back" },
+        { "label": "Shield Left", "do": "unset", "gauge": "shield_left" },
+        { "label": "Shield Right", "do": "unset", "gauge": "shield_right" },
+        { "label": "Shield Reset", "do": "unset", "gauge": "shields" },
+        { "label": "Hull", "do": "show", "gauge": "hull" },
+        { "label": "Decoy", "do": "hold", "keys": "H", "shows": "missile_incoming", "count": "decoys" },
+        { "label": "Noise", "do": "hold", "keys": "J", "shows": "missile_incoming", "count": "noise" }
+      ],
+      "dials": [
+        { "label": "Targets", "left": { "do": "tap", "keys": "Num4" }, "right": { "do": "tap", "keys": "Num6" }, "press": { "do": "hold", "keys": "Num5" } },
+        { "label": "Missiles", "left": { "do": "unset" }, "right": { "do": "unset" }, "press": { "do": "unset" } },
         { "label": "Speed lim", "left": { "do": "tap", "keys": "Num2" }, "right": { "do": "tap", "keys": "Num8" } }
       ]
     },

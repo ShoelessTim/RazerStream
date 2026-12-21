@@ -123,16 +123,45 @@ pub fn tile(view: &TileView, fonts: &mut Fonts) -> Picture {
         State::On => (mix(look.back, look.frame_color, 0.16), look.frame_color, look.value),
         State::Plain => (look.back, mix(look.back, look.frame_color, 0.75), look.value),
         State::Off => (look.back, mix(look.back, look.frame_color, 0.28), mix(look.back, look.value, 0.5)),
+        State::Unset => (look.back, mix(look.back, look.frame_color, 0.18), mix(look.back, look.value, 0.38)),
     };
     let mut pic = Picture::new(90, 90, [0; 3]);
     frame_shape(&mut pic, look.frame, back, frame);
-    let lit_bar = matches!(view.state, State::On) && !matches!(look.frame, Frame::StripeBottom);
+    let extra = view.gauge.is_some() || view.detail.is_some();
+    let lit_bar = matches!(view.state, State::On) && !matches!(look.frame, Frame::StripeBottom) && !extra;
     if lit_bar {
         let Ok(()) = Rectangle::new(Point::new(30, 70), Size::new(30, 4))
             .into_styled(PrimitiveStyle::with_fill(c(look.gauge)))
             .draw(&mut pic);
     }
-    label(&mut pic, &view.label, text, fonts.get(&look), 45, 4..86, 18.0);
+    if !extra {
+        label(&mut pic, &view.label, text, fonts.get(&look), 45, 4..86, 18.0);
+        return pic;
+    }
+    let top = if view.detail.is_some() { 8..50 } else { 8..64 };
+    label(&mut pic, &view.label, text, fonts.get(&look), 45, top, 16.0);
+    if let Some(detail) = &view.detail {
+        let size = if view.state == State::Unset { 11.0 } else { 20.0 };
+        label(&mut pic, detail, text, fonts.get(&look), 45, 48..68, size);
+    }
+    if let Some(level) = view.gauge {
+        // A red bar once a shield or the hull is nearly gone.
+        let fill = match view.state {
+            State::Warning => WHITE,
+            _ if level < 0.25 => RED,
+            _ => look.gauge,
+        };
+        let (x, y, w) = (16, 68, 58);
+        let Ok(()) = Rectangle::new(Point::new(x, y), Size::new(w, 7))
+            .into_styled(PrimitiveStyle::with_fill(c(mix(back, frame, 0.3))))
+            .draw(&mut pic);
+        let filled = (level * w as f32).round() as u32;
+        if filled > 0 {
+            let Ok(()) = Rectangle::new(Point::new(x, y), Size::new(filled, 7))
+                .into_styled(PrimitiveStyle::with_fill(c(fill)))
+                .draw(&mut pic);
+        }
+    }
     pic
 }
 

@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime};
 const USAGE: &str = "\
 rstream-starcitizen run [--layout FILE] [--feed FILE]   drive the deck
 rstream-starcitizen check [--layout FILE]               load a layout and report mistakes
-rstream-starcitizen preview PNG [--layout FILE]         draw every ship look; no deck needed
+rstream-starcitizen preview PNG [--page NAME] [--layout FILE]   draw every ship look; no deck needed
 
 Unofficial; not affiliated with or endorsed by Cloud Imperium Games.
 Close the Logitech/Loupedeck software first: only one program can hold the deck.";
@@ -31,7 +31,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             println!("layout is fine: {} pages", layout.pages.len());
             Ok(())
         }
-        Some("preview") => preview(layout, args.get(1).ok_or(USAGE)?),
+        Some("preview") => preview(layout, args.get(1).ok_or(USAGE)?, option("--page")),
         _ => Err(USAGE.into()),
     }
 }
@@ -80,6 +80,7 @@ fn drive<P: std::io::Read + std::io::Write>(
     let mut shown = Shown { tiles: vec![None; TILE_COUNT], ..Default::default() };
     let mut first = true;
     let mut next_read = Instant::now();
+    let started = Instant::now();
     loop {
         for event in deck.poll()? {
             engine.handle(&event, &mut System);
@@ -91,7 +92,7 @@ fn drive<P: std::io::Read + std::io::Write>(
         let now = Shown {
             tiles: (0..TILE_COUNT).map(|i| engine.tile(i)).collect(),
             strips: vec![engine.strip(false), engine.strip(true)],
-            lights: engine.button_lights(),
+            lights: engine.button_lights(started.elapsed().as_millis() / 400 % 2 == 0),
         };
         for (i, tile) in now.tiles.iter().enumerate() {
             if first || shown.tiles[i] != *tile {
@@ -117,8 +118,11 @@ fn drive<P: std::io::Read + std::io::Write>(
 }
 
 /// Every look side by side, on the Flight page with a mix of key states.
-fn preview(layout: Layout, png: &str) -> Result<(), Box<dyn Error>> {
-    let engine = Engine::new(layout);
+fn preview(layout: Layout, png: &str, page: Option<String>) -> Result<(), Box<dyn Error>> {
+    let mut engine = Engine::new(layout);
+    if let Some(page) = page {
+        engine.show_page(&page)?;
+    }
     let mut fonts = Fonts::default();
     let all: Vec<_> = MAKERS.iter().map(|(_, _, l)| *l).chain([looks::NEUTRAL]).collect();
     let (columns, gap) = (2, 10);
@@ -129,8 +133,24 @@ fn preview(layout: Layout, png: &str) -> Result<(), Box<dyn Error>> {
         for i in 0..TILE_COUNT {
             let Some(mut view) = engine.tile(i) else { continue };
             view.look = *look;
+            // Sample readings, so the preview shows bars and counts.
+            view.gauge = view.gauge.or(match view.label.as_str() {
+                "Shield Front" => Some(0.9),
+                "Shield Back" => Some(0.55),
+                "Shield Left" => Some(0.2),
+                "Shield Right" => Some(1.0),
+                "Shield Reset" => Some(0.66),
+                "Hull" => Some(0.8),
+                _ => None,
+            });
+            if view.state == State::Unset {
+                view.detail = None;
+            }
+            if view.label == "Decoy" || view.label == "Noise" {
+                view.detail = Some(if view.label == "Decoy" { "12" } else { "6" }.to_owned());
+            }
             view.state = match (i, view.state) {
-                (8, _) if n == 0 => State::Warning,
+                (_, _) if n == 0 && view.label == "Decoy" => State::Warning,
                 (_, State::Off) if i % 3 != 0 => State::On,
                 (_, s) => s,
             };
