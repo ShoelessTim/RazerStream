@@ -85,16 +85,16 @@
       "keys": [
         { "label": "Guns", "do": "unset", "shows": "gun_mode" },
         { "label": "Missiles", "do": "toggle", "keys": "Oem5", "shows": "missile_mode" },
-        { "label": "Gimbal", "do": "toggle", "keys": "G", "shows": "gimbals_locked" },
-        { "label": "Look at Target", "do": "unset" },
         { "label": "Shield Front", "do": "unset", "gauge": "shield_front" },
-        { "label": "Shield Back", "do": "unset", "gauge": "shield_back" },
+        { "label": "Look at Target", "do": "unset" },
+        { "label": "Gimbal", "do": "toggle", "keys": "G", "shows": "gimbals_locked" },
         { "label": "Shield Left", "do": "unset", "gauge": "shield_left" },
-        { "label": "Shield Right", "do": "unset", "gauge": "shield_right" },
         { "label": "Shield Reset", "do": "unset", "gauge": "shields" },
-        { "label": "Hull", "do": "show", "gauge": "hull" },
+        { "label": "Shield Right", "do": "unset", "gauge": "shield_right" },
         { "label": "Decoy", "do": "hold", "keys": "H", "shows": "missile_incoming", "count": "decoys" },
-        { "label": "Noise", "do": "hold", "keys": "J", "shows": "missile_incoming", "count": "noise" }
+        { "label": "Noise", "do": "hold", "keys": "J", "shows": "missile_incoming", "count": "noise" },
+        { "label": "Shield Back", "do": "unset", "gauge": "shield_back" },
+        { "label": "Hull", "do": "show", "gauge": "hull" }
       ],
       "dials": [
         { "label": "Targets", "left": { "do": "tap", "keys": "Num4" }, "right": { "do": "tap", "keys": "Num6" }, "press": { "do": "hold", "keys": "Num5" } },
