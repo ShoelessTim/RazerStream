@@ -1,0 +1,153 @@
+//! A layout file: pages of twelve keys and three left dials, plus the
+//! physical buttons and right dials shared by every page.
+
+use crate::feed::Signal;
+use crate::keys::Stroke;
+use serde::Deserialize;
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Layout {
+    pub start: String,
+    pub buttons: [Option<Button>; 8],
+    pub right_dials: [Option<Dial>; 3],
+    pub pages: BTreeMap<String, Page>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Page {
+    pub keys: [Option<Key>; 12],
+    pub dials: [Option<Dial>; 3],
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Key {
+    pub label: String,
+    #[serde(flatten)]
+    pub act: Act,
+    /// A game reading that replaces counting presses for the key's light.
+    pub shows: Option<Signal>,
+    /// Lighting one key in a group turns the others off.
+    pub group: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Dial {
+    pub label: String,
+    pub left: Option<Act>,
+    pub right: Option<Act>,
+    pub press: Option<Act>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Button {
+    pub page: Option<String>,
+    #[serde(flatten)]
+    pub act: Option<Act>,
+    /// Hex RGB for the button's light when its page is not showing.
+    pub light: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum Act {
+    /// Press and release.
+    Tap { keys: String },
+    /// Held for as long as the finger stays down.
+    Hold { keys: String },
+    /// A tap whose light flips with each press.
+    Toggle { keys: String },
+    /// Sends `off` while the light is off and `on` while it is on.
+    Either { off: String, on: String },
+    /// Mouse wheel clicks; positive is up.
+    Wheel { step: i32 },
+    /// One app's volume, in percent.
+    AppVolume { app: String, step: i32 },
+    /// Does whatever key `key` (1 to 12) on the same page does.
+    SameAsKey { key: usize },
+}
+
+impl Act {
+    pub fn strokes(&self) -> Vec<&str> {
+        match self {
+            Act::Tap { keys } | Act::Hold { keys } | Act::Toggle { keys } => vec![keys],
+            Act::Either { off, on } => vec![off, on],
+            _ => vec![],
+        }
+    }
+}
+
+impl Layout {
+    pub fn parse(text: &str) -> Result<Layout, String> {
+        let layout: Layout = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        layout.check()?;
+        Ok(layout)
+    }
+
+    /// Catches mistakes when the file loads instead of mid-flight.
+    fn check(&self) -> Result<(), String> {
+        let page = |name: &String| {
+            self.pages.contains_key(name).then_some(()).ok_or(format!("no page called {name:?}"))
+        };
+        page(&self.start)?;
+        let mut acts: Vec<&Act> = vec![];
+        for b in self.buttons.iter().flatten() {
+            if let Some(p) = &b.page {
+                page(p)?;
+            }
+            acts.extend(&b.act);
+            if let Some(l) = &b.light {
+                hex(l).ok_or(format!("bad light colour {l:?}"))?;
+            }
+        }
+        fn dials(d: &[Option<Dial>; 3]) -> Vec<&Act> {
+            d.iter().flatten().flat_map(|d| [&d.left, &d.right, &d.press]).flatten().collect()
+        }
+        acts.extend(dials(&self.right_dials));
+        for (name, p) in &self.pages {
+            for a in dials(&p.dials) {
+                if let Act::SameAsKey { key } = a {
+                    match p.keys.get(key.wrapping_sub(1)) {
+                        Some(Some(_)) => {}
+                        _ => return Err(format!("{name}: a dial copies key {key}, which is empty")),
+                    }
+                }
+                acts.push(a);
+            }
+            acts.extend(p.keys.iter().flatten().map(|k| &k.act));
+        }
+        for a in acts {
+            for s in a.strokes() {
+                Stroke::parse(s)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+pub fn hex(text: &str) -> Option<[u8; 3]> {
+    let v = u32::from_str_radix(text.trim_start_matches('#'), 16).ok()?;
+    (text.trim_start_matches('#').len() == 6).then_some([(v >> 16) as u8, (v >> 8) as u8, v as u8])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tims_layout_loads() {
+        let l = Layout::parse(include_str!("../layouts/tim.json")).unwrap();
+        assert_eq!(l.pages.len(), 4);
+        let flight = &l.pages["Flight"];
+        assert_eq!(flight.keys[1].as_ref().unwrap().label, "Gear");
+        assert_eq!(flight.keys.iter().flatten().count(), 12);
+        assert_eq!(l.pages["Cargo"].keys.iter().flatten().count(), 11);
+    }
+
+    #[test]
+    fn rejects_mistakes() {
+        let good = include_str!("../layouts/tim.json");
+        assert!(Layout::parse(&good.replace("\"keys\": \"N\"", "\"keys\": \"Nope\"")).is_err());
+        assert!(Layout::parse(&good.replace("\"page\": \"Cargo\"", "\"page\": \"Cargoo\"")).is_err());
+    }
+}

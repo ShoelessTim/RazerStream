@@ -1,0 +1,105 @@
+{
+  "about": "Tim's Star Citizen deck, copied from his Loupedeck profile on 2026-12-21. Keys run left to right, four per row. Key names are those in keys.rs.",
+  "start": "Flight",
+  "buttons": [
+    { "page": "Flight" },
+    { "page": "Mining", "light": "AA3700" },
+    { "page": "Cargo", "light": "AA3700" },
+    { "page": "On Foot", "light": "AA3700" },
+    null,
+    null,
+    { "do": "hold", "keys": "Escape" },
+    { "do": "hold", "keys": "PrintScreen", "light": "AA3700" }
+  ],
+  "right_dials": [
+    { "label": "Volume", "left": { "do": "tap", "keys": "VolumeDown" }, "right": { "do": "tap", "keys": "VolumeUp" }, "press": { "do": "tap", "keys": "VolumeMute" } },
+    { "label": "Game vol", "left": { "do": "app_volume", "app": "StarCitizen.exe", "step": -2 }, "right": { "do": "app_volume", "app": "StarCitizen.exe", "step": 2 } },
+    { "label": "Discord", "left": { "do": "app_volume", "app": "Discord.exe", "step": -2 }, "right": { "do": "app_volume", "app": "Discord.exe", "step": 2 } }
+  ],
+  "pages": {
+    "Flight": {
+      "keys": [
+        { "label": "Flight Ready", "do": "toggle", "keys": "Num1" },
+        { "label": "Gear", "do": "toggle", "keys": "N", "shows": "gear" },
+        { "label": "Lights", "do": "toggle", "keys": "L", "shows": "lights" },
+        { "label": "VTOL", "do": "toggle", "keys": "K", "shows": "vtol" },
+        { "label": "Quantum", "do": "toggle", "keys": "Num7", "shows": "nav_mode" },
+        { "label": "Land Req", "do": "hold", "keys": "LAlt+N" },
+        { "label": "Power", "do": "toggle", "keys": "U", "shows": "power" },
+        { "label": "Exit Seat", "do": "hold", "keys": "Y" },
+        { "label": "Decoy", "do": "hold", "keys": "H", "shows": "missile_incoming" },
+        { "label": "Noise", "do": "hold", "keys": "J", "shows": "missile_incoming" },
+        { "label": "mobiGlas", "do": "hold", "keys": "F1" },
+        { "label": "Missiles", "do": "toggle", "keys": "Oem5", "shows": "missile_mode" }
+      ],
+      "dials": [
+        { "label": "Speed lim", "left": { "do": "tap", "keys": "Num2" }, "right": { "do": "tap", "keys": "Num8" } },
+        { "label": "Targets", "left": { "do": "tap", "keys": "Num4" }, "right": { "do": "tap", "keys": "Num6" }, "press": { "do": "hold", "keys": "Num5" } },
+        { "label": "Scan ang", "left": { "do": "wheel", "step": -1 }, "right": { "do": "wheel", "step": 1 }, "press": { "do": "hold", "keys": "V" } }
+      ]
+    },
+    "Cargo": {
+      "keys": [
+        { "label": "Doors", "do": "either", "off": "LAlt+O", "on": "LAlt+U", "shows": "doors_open" },
+        { "label": "Flight Ready", "do": "toggle", "keys": "Num1" },
+        { "label": "Land Req", "do": "hold", "keys": "LAlt+N" },
+        { "label": "Exit Seat", "do": "hold", "keys": "Y" },
+        { "label": "Thrust", "do": "toggle", "keys": "I", "shows": "engines" },
+        { "label": "Shields", "do": "toggle", "keys": "O", "shows": "shields" },
+        { "label": "Weapons", "do": "toggle", "keys": "P", "shows": "weapons" },
+        { "label": "Quantum", "do": "toggle", "keys": "Num7", "shows": "nav_mode" },
+        { "label": "Tractor Arm", "do": "either", "off": "LAlt+P", "on": "LAlt+I" },
+        null,
+        { "label": "mobiGlas", "do": "hold", "keys": "F1" },
+        { "label": "Star Map", "do": "hold", "keys": "F2" }
+      ],
+      "dials": [
+        { "label": "Tractor", "left": { "do": "tap", "keys": "Subtract" }, "right": { "do": "tap", "keys": "Add" } },
+        { "label": "Speed lim", "left": { "do": "tap", "keys": "Num2" }, "right": { "do": "tap", "keys": "Num8" } },
+        { "label": "Targets", "left": { "do": "tap", "keys": "Num4" }, "right": { "do": "tap", "keys": "Num6" }, "press": { "do": "hold", "keys": "Num5" } }
+      ]
+    },
+    "Mining": {
+      "keys": [
+        { "label": "Mining", "do": "toggle", "keys": "M", "shows": "mining_mode", "group": "mode" },
+        { "label": "Scan", "do": "toggle", "keys": "V", "shows": "scan_mode", "group": "mode" },
+        { "label": "Laser", "do": "toggle", "keys": "Num0" },
+        { "label": "Fracture", "do": "toggle", "keys": "Decimal" },
+        { "label": "Module 1", "do": "toggle", "keys": "LAlt+1" },
+        { "label": "Module 2", "do": "toggle", "keys": "LAlt+2" },
+        { "label": "Module 3", "do": "toggle", "keys": "LAlt+3" },
+        { "label": "Gimbal", "do": "toggle", "keys": "G" },
+        { "label": "Exit Seat", "do": "hold", "keys": "Y" },
+        null,
+        { "label": "Decoy", "do": "hold", "keys": "H", "shows": "missile_incoming" },
+        { "label": "Jettison", "do": "hold", "keys": "LAlt+J" }
+      ],
+      "dials": [
+        { "label": "Laser pwr", "left": { "do": "tap", "keys": "Num3" }, "right": { "do": "tap", "keys": "Num9" }, "press": { "do": "hold", "keys": "Decimal" } },
+        { "label": "Scan ang", "left": { "do": "wheel", "step": -1 }, "right": { "do": "wheel", "step": 1 }, "press": { "do": "same_as_key", "key": 2 } },
+        { "label": "Speed lim", "left": { "do": "tap", "keys": "Num2" }, "right": { "do": "tap", "keys": "Num8" } }
+      ]
+    },
+    "On Foot": {
+      "keys": [
+        { "label": "Inventory", "do": "hold", "keys": "I" },
+        { "label": "Reload", "do": "hold", "keys": "R" },
+        { "label": "Helmet", "do": "hold", "keys": "LAlt+H" },
+        { "label": "Flashlight", "do": "toggle", "keys": "T" },
+        { "label": "Primary", "do": "hold", "keys": "1" },
+        { "label": "Secondary", "do": "hold", "keys": "2" },
+        { "label": "Sidearm", "do": "hold", "keys": "3" },
+        { "label": "Gadget", "do": "hold", "keys": "5" },
+        { "label": "Meds", "do": "hold", "keys": "4" },
+        { "label": "Grenade", "do": "hold", "keys": "G" },
+        { "label": "mobiGlas", "do": "hold", "keys": "F1" },
+        { "label": "Star Map", "do": "hold", "keys": "F2" }
+      ],
+      "dials": [
+        { "label": "Wheel", "left": { "do": "wheel", "step": -1 }, "right": { "do": "wheel", "step": 1 } },
+        null,
+        null
+      ]
+    }
+  }
+}

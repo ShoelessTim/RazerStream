@@ -23,6 +23,23 @@ documentation of Status.json and have not been checked in the game.
 
 ## Star Citizen
 
-Star Citizen support will be a separate free add-on. Cloud Imperium's developer
-licence does not allow its SDK inside a general purpose product without written
-permission, so none of it belongs in this folder.
+`rstream-starcitizen` drives the deck for Star Citizen with no Logitech or
+Loupedeck software: pages of keys and dials from a layout file
+(`crates/starcitizen/layouts/tim.json` is the default), sent as ordinary key
+presses, one per deliberate press. While you fly, the keys take on the colours,
+frame and lettering of the ship's maker, and toggle keys show the ship's real
+state (gear, lights, VTOL, doors, power, quantum, missile warning) from a
+telemetry file on the same PC. It never talks to the game and never presses
+anything on its own.
+
+```sh
+cargo run -p starcitizen -- check                 # load the layout, report mistakes
+cargo run -p starcitizen -- preview looks.png     # every ship look; no deck needed
+cargo run -p starcitizen -- run                   # drive the deck (Windows sends keys)
+```
+
+Close the Logitech software first: only one program can hold the deck. Not
+built yet: per-app volume dials (game, Discord), key icons.
+
+Unofficial; not affiliated with or endorsed by Cloud Imperium Games. It uses no
+game artwork, logos or fonts and no Cloud Imperium SDK code.

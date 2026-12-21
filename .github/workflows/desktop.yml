@@ -27,4 +27,6 @@ jobs:
           path: |
             desktop/target/release/rstream-desktop
             desktop/target/release/rstream-desktop.exe
+            desktop/target/release/rstream-starcitizen
+            desktop/target/release/rstream-starcitizen.exe
           retention-days: 14

@@ -1,0 +1,22 @@
+[package]
+name = "starcitizen"
+description = "Star Citizen deck pages that follow the ship you fly. Unofficial; not affiliated with or endorsed by Cloud Imperium Games."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "rstream-starcitizen"
+path = "src/main.rs"
+
+[dependencies]
+deck = { path = "../deck" }
+embedded-graphics = "0.8"
+fontdue = "0.9"
+png = "0.17"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_UI_Input_KeyboardAndMouse"] }

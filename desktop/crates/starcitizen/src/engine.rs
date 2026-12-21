@@ -1,0 +1,387 @@
+//! Turns deck input into key presses and decides what each key shows. It is
+//! one way: game state only ever changes how keys look, never what is sent.
+
+use crate::feed::Ship;
+use crate::keys::{Code, Stroke};
+use crate::layout::{hex, Act, Key, Layout};
+use crate::looks::{self, Look};
+use deck::Event;
+use std::collections::HashMap;
+use std::time::{Duration, Instant};
+
+/// A brief feed dropout keeps the ship's look instead of flickering.
+const LOOK_LINGERS: Duration = Duration::from_secs(5);
+const TAP: Duration = Duration::from_millis(40);
+
+/// Where key presses go: the operating system, or a test's notebook.
+pub trait Output {
+    fn key(&mut self, code: Code, down: bool);
+    fn wheel(&mut self, clicks: i32);
+    fn app_volume(&mut self, app: &str, step: i32);
+    fn pause(&mut self, time: Duration);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    /// A key with no light, such as a held key.
+    Plain,
+    On,
+    Off,
+    Warning,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct TileView {
+    pub label: String,
+    pub state: State,
+    pub look: Look,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct StripView {
+    pub labels: [Option<String>; 3],
+    pub look: Look,
+}
+
+/// What is holding a key down, so the matching release lets it go.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Holder {
+    Touch(u8),
+    Control(u8),
+}
+
+pub struct Engine {
+    layout: Layout,
+    page: String,
+    counted: HashMap<(String, usize), bool>,
+    held: HashMap<Holder, Stroke>,
+    ship: Option<Ship>,
+    look: Look,
+    look_seen: Option<Instant>,
+}
+
+impl Engine {
+    pub fn new(layout: Layout) -> Engine {
+        let page = layout.start.clone();
+        Engine {
+            layout,
+            page,
+            counted: HashMap::new(),
+            held: HashMap::new(),
+            ship: None,
+            look: looks::NEUTRAL,
+            look_seen: None,
+        }
+    }
+
+    pub fn page(&self) -> &str {
+        &self.page
+    }
+
+    /// Takes the latest feed reading; None when there is no fresh ship.
+    pub fn set_ship(&mut self, ship: Option<Ship>, now: Instant) {
+        if let Some(s) = &ship {
+            self.look = looks::for_ship(&s.class_name, &s.manufacturer);
+            self.look_seen = Some(now);
+        } else if self.look_seen.is_none_or(|t| now.duration_since(t) > LOOK_LINGERS) {
+            self.look = looks::NEUTRAL;
+        }
+        self.ship = ship;
+    }
+
+    pub fn handle(&mut self, event: &Event, out: &mut impl Output) {
+        match *event {
+            Event::TouchStart { touch, .. } => {
+                if let Some(tile) = event.tile() {
+                    self.press_key(tile, Holder::Touch(touch), out);
+                }
+            }
+            Event::TouchEnd { touch, .. } => self.release(Holder::Touch(touch), out),
+            Event::Button { id, pressed } => {
+                if !pressed {
+                    return self.release(Holder::Control(id), out);
+                }
+                let holder = Holder::Control(id);
+                match id {
+                    1..=6 => {
+                        if let Some(act) = self.dial(id).and_then(|d| d.press.clone()) {
+                            self.run(&act, None, holder, out);
+                        }
+                    }
+                    7..=14 => self.press_button(usize::from(id - 7), holder, out),
+                    _ => {}
+                }
+            }
+            Event::Knob { id, delta } => {
+                let Some(dial) = self.dial(id) else { return };
+                let act = if delta < 0 { dial.left.clone() } else { dial.right.clone() };
+                let Some(act) = act else { return };
+                for _ in 0..delta.unsigned_abs() {
+                    self.run(&act, None, Holder::Control(0), out);
+                }
+            }
+            Event::Version(_) => {}
+        }
+    }
+
+    fn dial(&self, id: u8) -> Option<&crate::layout::Dial> {
+        match id {
+            1..=3 => self.layout.pages[&self.page].dials[usize::from(id - 1)].as_ref(),
+            4..=6 => self.layout.right_dials[usize::from(id - 4)].as_ref(),
+            _ => None,
+        }
+    }
+
+    fn press_button(&mut self, index: usize, holder: Holder, out: &mut impl Output) {
+        let Some(button) = self.layout.buttons[index].clone() else { return };
+        if let Some(page) = button.page {
+            self.page = page;
+        }
+        if let Some(act) = button.act {
+            self.run(&act, None, holder, out);
+        }
+    }
+
+    fn press_key(&mut self, tile: usize, holder: Holder, out: &mut impl Output) {
+        if let Some(key) = self.layout.pages[&self.page].keys[tile].clone() {
+            self.run(&key.act, Some((tile, &key)), holder, out);
+        }
+    }
+
+    fn run(&mut self, act: &Act, key: Option<(usize, &Key)>, holder: Holder, out: &mut impl Output) {
+        match act {
+            Act::Tap { keys } => tap(&parse(keys), out),
+            Act::Hold { keys } => {
+                let stroke = parse(keys);
+                for &c in &stroke.0 {
+                    out.key(c, true);
+                }
+                // A second finger on the same control releases the first.
+                if let Some(old) = self.held.insert(holder, stroke) {
+                    release(&old, out);
+                }
+            }
+            Act::Toggle { keys } => {
+                tap(&parse(keys), out);
+                self.flip(key);
+            }
+            Act::Either { off, on } => {
+                let lit = key.is_some_and(|(i, k)| self.lit(i, k));
+                tap(&parse(if lit { on } else { off }), out);
+                self.flip(key);
+            }
+            Act::Wheel { step } => out.wheel(*step),
+            Act::AppVolume { app, step } => out.app_volume(app, *step),
+            Act::SameAsKey { key: n } => self.press_key(n - 1, holder, out),
+        }
+    }
+
+    fn release(&mut self, holder: Holder, out: &mut impl Output) {
+        if let Some(stroke) = self.held.remove(&holder) {
+            release(&stroke, out);
+        }
+    }
+
+    /// Counts a press for keys the feed cannot show.
+    fn flip(&mut self, key: Option<(usize, &Key)>) {
+        let Some((index, key)) = key else { return };
+        let now_on = !self.counted_on(index);
+        if let (true, Some(group)) = (now_on, &key.group) {
+            let page = &self.layout.pages[&self.page];
+            for (i, other) in page.keys.iter().enumerate() {
+                if other.as_ref().is_some_and(|o| o.group.as_ref() == Some(group)) {
+                    self.counted.insert((self.page.clone(), i), false);
+                }
+            }
+        }
+        self.counted.insert((self.page.clone(), index), now_on);
+    }
+
+    fn counted_on(&self, index: usize) -> bool {
+        self.counted.get(&(self.page.clone(), index)).copied().unwrap_or(false)
+    }
+
+    fn lit(&self, index: usize, key: &Key) -> bool {
+        match (key.shows, &self.ship) {
+            (Some(signal), Some(ship)) if !Ship::is_warning(signal) => ship.shows(signal),
+            _ => self.counted_on(index),
+        }
+    }
+
+    pub fn tile(&self, index: usize) -> Option<TileView> {
+        let key = self.layout.pages[&self.page].keys[index].as_ref()?;
+        let warning = key.shows.filter(|s| Ship::is_warning(*s));
+        let state = match (&key.act, warning, &self.ship) {
+            (_, Some(s), Some(ship)) if ship.shows(s) => State::Warning,
+            (Act::Toggle { .. } | Act::Either { .. }, _, _) => {
+                if self.lit(index, key) {
+                    State::On
+                } else {
+                    State::Off
+                }
+            }
+            _ => State::Plain,
+        };
+        Some(TileView { label: key.label.clone(), state, look: self.look })
+    }
+
+    pub fn strip(&self, right: bool) -> StripView {
+        let dials = if right { &self.layout.right_dials } else { &self.layout.pages[&self.page].dials };
+        StripView { labels: dials.clone().map(|d| d.map(|d| d.label)), look: self.look }
+    }
+
+    /// Lights for physical buttons 2 to 8; the first is the deck's own.
+    pub fn button_lights(&self) -> Vec<(u8, [u8; 3])> {
+        (1..8)
+            .map(|i| {
+                let b = self.layout.buttons[i].as_ref();
+                let here = b.and_then(|b| b.page.as_ref()) == Some(&self.page);
+                let rgb = match b {
+                    _ if here => self.look.frame_color,
+                    Some(b) => b.light.as_deref().and_then(hex).unwrap_or([0; 3]),
+                    None => [0; 3],
+                };
+                (i as u8 + 1, rgb)
+            })
+            .collect()
+    }
+}
+
+fn parse(keys: &str) -> Stroke {
+    // The layout was checked when it loaded.
+    Stroke::parse(keys).expect("layout keys are checked on load")
+}
+
+fn tap(stroke: &Stroke, out: &mut impl Output) {
+    for &c in &stroke.0 {
+        out.key(c, true);
+    }
+    out.pause(TAP);
+    release(stroke, out);
+}
+
+fn release(stroke: &Stroke, out: &mut impl Output) {
+    for &c in stroke.0.iter().rev() {
+        out.key(c, false);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::feed;
+    use std::time::UNIX_EPOCH;
+
+    #[derive(Default)]
+    struct Notebook(Vec<String>);
+
+    impl Output for Notebook {
+        fn key(&mut self, code: Code, down: bool) {
+            let Code::Scan { code, .. } = code else { return self.0.push(format!("{code:?} {down}")) };
+            self.0.push(format!("{code:02X}{}", if down { "v" } else { "^" }));
+        }
+        fn wheel(&mut self, clicks: i32) {
+            self.0.push(format!("wheel {clicks}"));
+        }
+        fn app_volume(&mut self, app: &str, step: i32) {
+            self.0.push(format!("{app} {step}"));
+        }
+        fn pause(&mut self, _: Duration) {}
+    }
+
+    fn engine() -> Engine {
+        Engine::new(Layout::parse(include_str!("../layouts/tim.json")).unwrap())
+    }
+
+    // Tile n's centre, counting from 0.
+    fn touch(tile: u16, start: bool) -> Event {
+        let (x, y) = (60 + tile % 4 * 90 + 45, tile / 4 * 90 + 45);
+        if start {
+            Event::TouchStart { x, y, touch: 1 }
+        } else {
+            Event::TouchEnd { x, y, touch: 1 }
+        }
+    }
+
+    fn ship(json: &str) -> Option<Ship> {
+        let path = std::env::temp_dir().join(format!("sc-engine-{}.json", json.len()));
+        std::fs::write(&path, json).unwrap();
+        feed::read(&path, UNIX_EPOCH + Duration::from_secs(1_000_001))
+    }
+
+    #[test]
+    fn toggle_taps_and_counts() {
+        let (mut e, mut n) = (engine(), Notebook::default());
+        assert_eq!(e.tile(0).unwrap().state, State::Off);
+        e.handle(&touch(0, true), &mut n);
+        e.handle(&touch(0, false), &mut n);
+        // Flight Ready: Num1 down and up on the touch, nothing on release.
+        assert_eq!(n.0, ["4Fv", "4F^"]);
+        assert_eq!(e.tile(0).unwrap().state, State::On);
+    }
+
+    #[test]
+    fn hold_lasts_until_the_finger_lifts() {
+        let (mut e, mut n) = (engine(), Notebook::default());
+        e.handle(&touch(5, true), &mut n); // Landing request, LAlt+N
+        assert_eq!(n.0, ["38v", "31v"]);
+        e.handle(&touch(5, false), &mut n);
+        assert_eq!(n.0, ["38v", "31v", "31^", "38^"]);
+        assert_eq!(e.tile(5).unwrap().state, State::Plain);
+    }
+
+    #[test]
+    fn buttons_change_page_and_dials_follow() {
+        let (mut e, mut n) = (engine(), Notebook::default());
+        e.handle(&Event::Button { id: 9, pressed: true }, &mut n);
+        assert_eq!(e.page(), "Cargo");
+        e.handle(&Event::Knob { id: 1, delta: -2 }, &mut n);
+        assert_eq!(n.0, ["4Av", "4A^", "4Av", "4A^"]); // tractor reach in, twice
+        e.handle(&Event::Button { id: 13, pressed: true }, &mut n); // Escape, held
+        e.handle(&Event::Button { id: 13, pressed: false }, &mut n);
+        assert_eq!(&n.0[4..], ["01v", "01^"]);
+    }
+
+    #[test]
+    fn mining_and_scan_light_one_at_a_time() {
+        let (mut e, mut n) = (engine(), Notebook::default());
+        e.handle(&Event::Button { id: 8, pressed: true }, &mut n);
+        e.handle(&touch(0, true), &mut n);
+        e.handle(&touch(1, true), &mut n);
+        assert_eq!(e.tile(0).unwrap().state, State::Off);
+        assert_eq!(e.tile(1).unwrap().state, State::On);
+        // The scan dial press does what the Scan key does.
+        n.0.clear();
+        e.handle(&Event::Button { id: 2, pressed: true }, &mut n);
+        assert_eq!(n.0, ["2Fv", "2F^"]);
+    }
+
+    #[test]
+    fn feed_sets_lights_and_look_but_presses_nothing() {
+        let (mut e, n) = (engine(), Notebook::default());
+        let now = Instant::now();
+        e.set_ship(
+            ship(r#"{"t":1000000,"vehicle.state.class_name":"DRAK_Cutter","vehicle.state.flight.state.gear":3,"vehicle.state.annunciators.misl":6}"#),
+            now,
+        );
+        assert!(n.0.is_empty());
+        assert_eq!(e.tile(1).unwrap().state, State::On); // gear down
+        assert_eq!(e.tile(2).unwrap().state, State::Off); // lights off
+        assert_eq!(e.tile(8).unwrap().state, State::Warning); // decoy
+        assert_eq!(e.tile(1).unwrap().look.name, "Drake");
+        // A short dropout keeps the look; a long one goes neutral.
+        e.set_ship(None, now + Duration::from_secs(3));
+        assert_eq!(e.tile(1).unwrap().look.name, "Drake");
+        e.set_ship(None, now + Duration::from_secs(6));
+        assert_eq!(e.tile(1).unwrap().look.name, "Neutral");
+    }
+
+    #[test]
+    fn doors_send_open_or_close_from_the_real_state() {
+        let (mut e, mut n) = (engine(), Notebook::default());
+        e.handle(&Event::Button { id: 9, pressed: true }, &mut n);
+        e.set_ship(ship(r#"{"t":1000000,"vehicle.state.class_name":"ARGO_RAFT","vehicle.state.doors.open_state":1}"#), Instant::now());
+        e.handle(&touch(0, true), &mut n);
+        assert_eq!(n.0, ["38v", "16v", "16^", "38^"]); // open, so LAlt+U
+    }
+}

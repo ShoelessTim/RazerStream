@@ -87,7 +87,7 @@ impl<P: Read + Write> Deck<P> {
 
     pub fn send(&mut self, command: &Command) -> io::Result<()> {
         self.write(command)?;
-        if matches!(command, Command::TileImage { .. }) {
+        if matches!(command, Command::TileImage { .. } | Command::Image { .. }) {
             // Pixels stay in the buffer until a draw follows.
             self.write(&Command::Draw)?;
             std::thread::sleep(IMAGE_PACING);

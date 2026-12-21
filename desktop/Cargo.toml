@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/deck", "crates/games", "crates/cli"]
+members = ["crates/deck", "crates/games", "crates/cli", "crates/starcitizen"]
 
 [workspace.package]
 version = "0.1.0"

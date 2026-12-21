@@ -10,6 +10,8 @@ pub enum Command {
     ButtonLight { button: u8, rgb: [u8; 3] },
     /// A 90x90 tile, top row first, RGB565 little-endian.
     TileImage { tile: usize, rgb565: Vec<u8> },
+    /// Any rectangle of the 480x270 screen, such as a knob strip.
+    Image { x: usize, y: usize, width: usize, height: usize, rgb565: Vec<u8> },
     Draw,
     Version,
 }
@@ -26,12 +28,11 @@ impl Command {
                 assert!(*tile < TILE_COUNT, "tile {tile} is off the grid");
                 let x = GRID_X + tile % TILE_COLUMNS * TILE_SIZE;
                 let y = tile / TILE_COLUMNS * TILE_SIZE;
-                let mut data = DISPLAY.to_vec();
-                for v in [x, y, TILE_SIZE, TILE_SIZE] {
-                    data.extend((v as u16).to_be_bytes());
-                }
-                data.extend(rgb565);
-                (0x10, data)
+                (0x10, framebuffer(x, y, TILE_SIZE, TILE_SIZE, rgb565))
+            }
+            Command::Image { x, y, width, height, rgb565 } => {
+                assert!(x + width <= 480 && y + height <= 270, "image is off the screen");
+                (0x10, framebuffer(*x, *y, *width, *height, rgb565))
             }
             Command::Draw => (0x0F, DISPLAY.to_vec()),
             Command::Version => (0x07, Vec::new()),
@@ -40,6 +41,15 @@ impl Command {
         out.extend(data);
         out
     }
+}
+
+fn framebuffer(x: usize, y: usize, width: usize, height: usize, rgb565: &[u8]) -> Vec<u8> {
+    let mut data = DISPLAY.to_vec();
+    for v in [x, y, width, height] {
+        data.extend((v as u16).to_be_bytes());
+    }
+    data.extend(rgb565);
+    data
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -94,6 +104,8 @@ mod tests {
         assert_eq!(light.encode(1), [7, 0x02, 1, 8, 255, 128, 0]);
         let image = Command::TileImage { tile: 4, rgb565: vec![1, 2] };
         assert_eq!(image.encode(9), [15, 0x10, 9, 0, 0x4D, 0, 60, 0, 90, 0, 90, 0, 90, 1, 2]);
+        let strip = Command::Image { x: 420, y: 0, width: 60, height: 270, rgb565: vec![3] };
+        assert_eq!(strip.encode(2), [14, 0x10, 2, 0, 0x4D, 1, 164, 0, 0, 0, 60, 1, 14, 3]);
     }
 
     #[test]
