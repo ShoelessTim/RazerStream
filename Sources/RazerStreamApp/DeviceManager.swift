@@ -33,6 +33,7 @@ final class DeviceManager: ObservableObject {
     private var obsHoldTile: Int?
     private var lastPushAt = Date.distantPast
     private let appSwitchMonitor = AppSwitchMonitor()
+    let scMonitor = SCLiveMonitor()
     weak var store: ProfileStore?
 
     // Runtime control state (not persisted)
@@ -62,6 +63,14 @@ final class DeviceManager: ObservableObject {
         obsMonitor.start()
         startOBSLEDClock()
         appSwitchMonitor.start(store: store, deviceManager: self)
+        scMonitor.onManufacturerChange = { [weak self] m in
+            guard let self, let store = self.store,
+                  let index = store.pageIndex(forManufacturer: m),
+                  index != store.currentPageIndex else { return }
+            store.goToPage(index)
+            self.pushCurrentPage()
+        }
+        scMonitor.start()
     }
 
     func stop() {
@@ -76,6 +85,7 @@ final class DeviceManager: ObservableObject {
         obsLEDTask?.cancel()
         obsMonitor.stop()
         appSwitchMonitor.stop()
+        scMonitor.stop()
         device?.close()
         device = nil
         connected = false

@@ -329,6 +329,11 @@ struct Profile: Codable, Equatable, Identifiable {
     var appSwitchingEnabled: Bool = false
     var appPageMappings: [String: String] = [:]   // bundle ID -> Page.id.uuidString
 
+    // Star Citizen: switch to a page by the flown ship's manufacturer
+    // (SCManufacturer.rawValue -> Page.id.uuidString).
+    var scSwitchingEnabled: Bool = false
+    var scManufacturerPages: [String: String] = [:]
+
     // A knob can be pinned so its config is shared across every page instead
     // of each page having its own; `knobIsGlobal[i]` gates whether knob i
     // reads/writes `globalKnobs[i]` instead of `pages[current].knobs[i]`.
@@ -376,6 +381,8 @@ struct Profile: Codable, Equatable, Identifiable {
         ledBrightness = try c.decodeIfPresent(UInt8.self, forKey: .ledBrightness) ?? 10
         appSwitchingEnabled = try c.decodeIfPresent(Bool.self, forKey: .appSwitchingEnabled) ?? false
         appPageMappings = try c.decodeIfPresent([String: String].self, forKey: .appPageMappings) ?? [:]
+        scSwitchingEnabled = try c.decodeIfPresent(Bool.self, forKey: .scSwitchingEnabled) ?? false
+        scManufacturerPages = try c.decodeIfPresent([String: String].self, forKey: .scManufacturerPages) ?? [:]
         globalKnobs = try c.decodeIfPresent([KnobConfig].self, forKey: .globalKnobs)
             ?? Array(repeating: KnobConfig(), count: 6)
         knobIsGlobal = try c.decodeIfPresent([Bool].self, forKey: .knobIsGlobal)
@@ -966,6 +973,15 @@ final class ProfileStore: ObservableObject {
         let profile = activeProfile
         guard profile.appSwitchingEnabled,
               let idString = profile.appPageMappings[bundleID],
+              let pageID = UUID(uuidString: idString)
+        else { return nil }
+        return profile.pages.firstIndex { $0.id == pageID }
+    }
+
+    func pageIndex(forManufacturer m: SCManufacturer) -> Int? {
+        let profile = activeProfile
+        guard profile.scSwitchingEnabled,
+              let idString = profile.scManufacturerPages[m.rawValue],
               let pageID = UUID(uuidString: idString)
         else { return nil }
         return profile.pages.firstIndex { $0.id == pageID }
