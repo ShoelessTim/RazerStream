@@ -1,5 +1,5 @@
 {
-  "about": "Tim's Star Citizen deck, copied from his Loupedeck profile on 2026-12-21. Keys run left to right, four per row. Key names are those in keys.rs.",
+  "about": "Tim's Star Citizen deck, copied from his Loupedeck profile on 2026-12-21. Targeting keys Insert, Delete, Minus, Equals, Period, 8 and Semicolon are spare keys added to his game binds for shields, guns mode and fewer missiles. Keys run left to right, four per row. Key names are those in keys.rs.",
   "start": "Flight",
   "follow": { "guns": "Targeting", "missiles": "Targeting", "mining": "Mining", "scanning": "Mining" },
   "buttons": [
@@ -83,22 +83,22 @@
     },
     "Targeting": {
       "keys": [
-        { "label": "Guns", "do": "unset", "shows": "gun_mode" },
+        { "label": "Guns", "do": "toggle", "keys": "8", "shows": "gun_mode" },
         { "label": "Missiles", "do": "toggle", "keys": "Oem5", "shows": "missile_mode" },
-        { "label": "Shield Front", "do": "unset", "gauge": "shield_front" },
-        { "label": "Look at Target", "do": "unset" },
+        { "label": "Shield Front", "do": "tap", "keys": "Insert", "gauge": "shield_front" },
+        { "label": "Attacker", "do": "tap", "keys": "4" },
         { "label": "Gimbal", "do": "toggle", "keys": "G", "shows": "gimbals_locked" },
-        { "label": "Shield Left", "do": "unset", "gauge": "shield_left" },
-        { "label": "Shield Reset", "do": "unset", "gauge": "shields" },
-        { "label": "Shield Right", "do": "unset", "gauge": "shield_right" },
+        { "label": "Shield Left", "do": "tap", "keys": "Minus", "gauge": "shield_left" },
+        { "label": "Shield Reset", "do": "tap", "keys": "Period", "gauge": "shields" },
+        { "label": "Shield Right", "do": "tap", "keys": "Equals", "gauge": "shield_right" },
         { "label": "Decoy", "do": "hold", "keys": "H", "shows": "missile_incoming", "count": "decoys" },
         { "label": "Noise", "do": "hold", "keys": "J", "shows": "missile_incoming", "count": "noise" },
-        { "label": "Shield Back", "do": "unset", "gauge": "shield_back" },
+        { "label": "Shield Back", "do": "tap", "keys": "Delete", "gauge": "shield_back" },
         { "label": "Hull", "do": "show", "gauge": "hull" }
       ],
       "dials": [
         { "label": "Targets", "left": { "do": "tap", "keys": "Num4" }, "right": { "do": "tap", "keys": "Num6" }, "press": { "do": "hold", "keys": "Num5" } },
-        { "label": "Missiles", "left": { "do": "unset" }, "right": { "do": "unset" }, "press": { "do": "unset" } },
+        { "label": "Missiles", "left": { "do": "tap", "keys": "Semicolon" }, "right": { "do": "tap", "keys": "G" }, "press": { "do": "tap", "keys": "LAlt+G" } },
         { "label": "Speed lim", "left": { "do": "tap", "keys": "Num2" }, "right": { "do": "tap", "keys": "Num8" } }
       ]
     },

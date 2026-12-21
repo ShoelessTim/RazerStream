@@ -63,6 +63,12 @@ fn code(name: &str) -> Option<Code> {
         "Oem1" => scan(0x27),
         "Oem5" => scan(0x2B),
         "Minus" => scan(0x0C),
+        "Period" => scan(0x34),
+        "Semicolon" => scan(0x27),
+        "Apostrophe" => scan(0x28),
+        "Grave" => scan(0x29),
+        "Insert" => Code::Scan { code: 0x52, extended: true },
+        "Delete" => Code::Scan { code: 0x53, extended: true },
         "Equals" => scan(0x0D),
         // The game ignores the virtual Print Screen key; it needs this.
         "PrintScreen" => Code::Scan { code: 0x37, extended: true },
@@ -97,6 +103,10 @@ mod tests {
         assert_eq!(Stroke::parse("F2").unwrap().0, [scan(0x3C)]);
         assert_eq!(Stroke::parse("LAlt+J").unwrap().0, [scan(0x38), scan(0x24)]);
         assert_eq!(Stroke::parse("PrintScreen").unwrap().0, [Code::Scan { code: 0x37, extended: true }]);
+        // Insert and Delete share scan codes with Num0 and Decimal; only the
+        // extended flag tells them apart.
+        assert_eq!(Stroke::parse("Insert").unwrap().0, [Code::Scan { code: 0x52, extended: true }]);
+        assert_eq!(Stroke::parse("Period").unwrap().0, [scan(0x34)]);
         assert!(Stroke::parse("RAlt+Banana").is_err());
     }
 }
