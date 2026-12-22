@@ -1,7 +1,7 @@
 //! Turns deck input into key presses and decides what each key shows. It is
 //! one way: game state only ever changes how keys look, never what is sent.
 
-use crate::feed::{Mode, Ship};
+use crate::feed::{Mode, Seen, Ship};
 use crate::keys::{Code, Stroke};
 use crate::layout::{hex, Act, Key, Layout};
 use crate::looks::{self, Look};
@@ -11,6 +11,9 @@ use std::time::{Duration, Instant};
 
 /// A brief feed dropout keeps the ship's look instead of flickering.
 const LOOK_LINGERS: Duration = Duration::from_secs(5);
+/// Out of the seat this long before the deck moves to the on-foot page, so a
+/// short gap in the feed while flying never moves it.
+const ON_FOOT_AFTER: Duration = Duration::from_secs(3);
 const TAP: Duration = Duration::from_millis(40);
 
 /// Where key presses go: the operating system, or a test's notebook.
@@ -65,6 +68,9 @@ pub struct Engine {
     look: Look,
     look_seen: Option<Instant>,
     mode: Option<Mode>,
+    /// None until the feed has said either way.
+    seated: Option<bool>,
+    on_foot_since: Option<Instant>,
 }
 
 impl Engine {
@@ -79,6 +85,8 @@ impl Engine {
             look: looks::NEUTRAL,
             look_seen: None,
             mode: None,
+            seated: None,
+            on_foot_since: None,
         }
     }
 
@@ -94,29 +102,54 @@ impl Engine {
         Ok(())
     }
 
-    /// Takes the latest feed reading; None when there is no fresh ship.
+    /// Takes the latest feed reading.
+    pub fn set_seen(&mut self, seen: Seen, now: Instant) {
+        match seen {
+            Seen::Seated(ship) => {
+                self.on_foot_since = None;
+                self.set_ship(Some(ship), now);
+            }
+            Seen::OnFoot => {
+                self.set_ship(None, now);
+                let since = *self.on_foot_since.get_or_insert(now);
+                if self.seated != Some(false) && now.duration_since(since) >= ON_FOOT_AFTER {
+                    self.seated = Some(false);
+                    self.mode = None;
+                    self.follow("on_foot");
+                }
+            }
+            Seen::Nothing => self.set_ship(None, now),
+        }
+    }
+
+    /// Takes a ship reading; None when there is no fresh ship.
     pub fn set_ship(&mut self, ship: Option<Ship>, now: Instant) {
         if let Some(s) = &ship {
             self.look = looks::for_ship(&s.class_name, &s.manufacturer);
             self.look_seen = Some(now);
+            // Follow the game once per change, so a page picked by hand
+            // afterwards stays put. A gap in the feed changes nothing.
+            if self.seated != Some(true) {
+                self.seated = Some(true);
+                self.follow("seated");
+            }
+            let mode = s.mode();
+            if mode != self.mode {
+                if let Some(name) = mode.and_then(|m| serde_json::to_value(m).ok()).and_then(|v| v.as_str().map(str::to_owned)) {
+                    self.follow(&name);
+                }
+                self.mode = mode;
+            }
         } else if self.look_seen.is_none_or(|t| now.duration_since(t) > LOOK_LINGERS) {
             self.look = looks::NEUTRAL;
-        }
-        // Follow the game into a mode once, when it changes, so a page
-        // picked by hand afterwards stays put.
-        let mode = self.ship_mode(&ship);
-        if mode != self.mode {
-            let name = mode.and_then(|m| serde_json::to_value(m).ok()).and_then(|v| v.as_str().map(str::to_owned));
-            if let Some(page) = name.and_then(|n| self.layout.follow.get(&n)) {
-                self.page = page.clone();
-            }
-            self.mode = mode;
         }
         self.ship = ship;
     }
 
-    fn ship_mode(&self, ship: &Option<Ship>) -> Option<Mode> {
-        ship.as_ref().and_then(Ship::mode)
+    fn follow(&mut self, what: &str) {
+        if let Some(page) = self.layout.follow.get(what) {
+            self.page = page.clone();
+        }
     }
 
     pub fn handle(&mut self, event: &Event, out: &mut impl Output) {
@@ -429,18 +462,37 @@ mod tests {
     fn page_follows_the_game_once() {
         let (mut e, mut n) = (engine(), Notebook::default());
         let now = Instant::now();
-        let guns = r#"{"t":1000000,"vehicle.state.class_name":"AEGS_Gladius","actor.state.operator_mode":3}"#;
-        e.set_ship(ship(guns), now);
-        assert_eq!(e.page(), "Targeting");
-        // Picking a page by hand sticks while the mode stays the same.
-        e.handle(&Event::Button { id: 7, pressed: true }, &mut n);
-        e.set_ship(ship(guns), now);
+        let seat = |mode: u8| {
+            Seen::Seated(ship(&format!(r#"{{"t":1000000,"vehicle.state.class_name":"MISC_Prospector","actor.state.operator_mode":{mode}}}"#)).unwrap())
+        };
+        let press = |e: &mut Engine, n: &mut Notebook, id| e.handle(&Event::Button { id, pressed: true }, n);
+        // Sitting down opens Flight; guns, missiles and NAV leave it alone.
+        press(&mut e, &mut n, 9);
+        e.set_seen(seat(3), now);
         assert_eq!(e.page(), "Flight");
-        e.set_ship(ship(r#"{"t":1000000,"vehicle.state.class_name":"MISC_Prospector","actor.state.operator_mode":7}"#), now);
+        e.set_seen(seat(5), now);
+        e.set_seen(seat(8), now);
+        assert_eq!(e.page(), "Flight");
+        // Mining opens Mining once; a page picked by hand then stays.
+        e.set_seen(seat(7), now);
         assert_eq!(e.page(), "Mining");
-        // Back to plain flying stays put: the deck never jumps back.
-        e.set_ship(ship(r#"{"t":1000000,"vehicle.state.class_name":"MISC_Prospector","actor.state.operator_mode":2}"#), now);
-        assert_eq!(e.page(), "Mining");
+        press(&mut e, &mut n, 9);
+        e.set_seen(seat(7), now);
+        e.set_seen(seat(2), now);
+        assert_eq!(e.page(), "Cargo");
+        // A short gap in the feed moves nothing, even on return.
+        e.set_seen(Seen::Nothing, now);
+        e.set_seen(Seen::OnFoot, now);
+        e.set_seen(Seen::OnFoot, now + Duration::from_secs(1));
+        e.set_seen(seat(2), now + Duration::from_secs(2));
+        assert_eq!(e.page(), "Cargo");
+        // Out of the seat for a few seconds opens On Foot; back in, Flight.
+        e.set_seen(Seen::OnFoot, now + Duration::from_secs(10));
+        assert_eq!(e.page(), "Cargo");
+        e.set_seen(Seen::OnFoot, now + Duration::from_secs(13));
+        assert_eq!(e.page(), "On Foot");
+        e.set_seen(seat(2), now + Duration::from_secs(20));
+        assert_eq!(e.page(), "Flight");
         assert!(n.0.is_empty());
     }
 
@@ -469,8 +521,8 @@ mod tests {
     #[test]
     fn doors_send_open_or_close_from_the_real_state() {
         let (mut e, mut n) = (engine(), Notebook::default());
-        e.handle(&Event::Button { id: 9, pressed: true }, &mut n);
         e.set_ship(ship(r#"{"t":1000000,"vehicle.state.class_name":"ARGO_RAFT","vehicle.state.doors.open_state":1}"#), Instant::now());
+        e.handle(&Event::Button { id: 9, pressed: true }, &mut n);
         e.handle(&touch(0, true), &mut n);
         assert_eq!(n.0, ["38v", "16v", "16^", "38^"]); // open, so LAlt+U
     }

@@ -74,21 +74,43 @@ pub struct Ship {
     fields: Map<String, Value>,
 }
 
+/// What the feed says about the player right now.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Seen {
+    /// Missing, stale or half written: nothing can be said.
+    Nothing,
+    /// A fresh feed with no ship: out of the seat.
+    OnFoot,
+    Seated(Ship),
+}
+
+/// Reads the feed.
+pub fn look(path: &Path, now: SystemTime) -> Seen {
+    let fresh = || -> Option<Map<String, Value>> {
+        let fields: Map<String, Value> = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+        let written = fields.get("t")?.as_f64()?;
+        let age = now.duration_since(UNIX_EPOCH).ok()?.as_secs_f64() - written;
+        (-5.0..STALE.as_secs_f64()).contains(&age).then_some(fields)
+    };
+    let Some(fields) = fresh() else { return Seen::Nothing };
+    let text = |k: &str| fields.get(k).and_then(Value::as_str).map(str::to_owned);
+    match text("vehicle.state.class_name") {
+        Some(class_name) => Seen::Seated(Ship {
+            class_name,
+            manufacturer: text("vehicle.state.manufacturer").unwrap_or_default(),
+            fields,
+        }),
+        None => Seen::OnFoot,
+    }
+}
+
 /// Reads the feed. None means no fresh ship: missing, stale, half written, or
 /// the player is not at a ship's controls.
 pub fn read(path: &Path, now: SystemTime) -> Option<Ship> {
-    let fields: Map<String, Value> = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-    let written = fields.get("t")?.as_f64()?;
-    let age = now.duration_since(UNIX_EPOCH).ok()?.as_secs_f64() - written;
-    if !(-5.0..STALE.as_secs_f64()).contains(&age) {
-        return None;
+    match look(path, now) {
+        Seen::Seated(ship) => Some(ship),
+        _ => None,
     }
-    let text = |k: &str| fields.get(k).and_then(Value::as_str).map(str::to_owned);
-    Some(Ship {
-        class_name: text("vehicle.state.class_name")?,
-        manufacturer: text("vehicle.state.manufacturer").unwrap_or_default(),
-        fields,
-    })
 }
 
 impl Ship {
@@ -269,6 +291,7 @@ mod tests {
         assert!(read(&path, now).is_none());
         let (path, now) = write(r#"{"t":1000002,"actor.state.operator_mode":1}"#);
         assert!(read(&path, now).is_none());
+        assert_eq!(look(&path, now), Seen::OnFoot);
         let (path, now) = write(r#"{"t":1000002,"vehicle.state.class_na"#);
         assert!(read(&path, now).is_none());
     }

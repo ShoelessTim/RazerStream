@@ -119,7 +119,7 @@ fn drive<P: std::io::Read + std::io::Write>(
             engine.handle(&event, &mut System);
         }
         if let (Some(path), true) = (feed, Instant::now() >= next_read) {
-            engine.set_ship(feed::read(path, SystemTime::now()), Instant::now());
+            engine.set_seen(feed::look(path, SystemTime::now()), Instant::now());
             next_read = Instant::now() + FEED_EVERY;
         }
         let now = Shown {

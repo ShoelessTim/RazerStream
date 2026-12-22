@@ -12,7 +12,8 @@ pub struct Layout {
     pub buttons: [Option<Button>; 8],
     pub right_dials: [Option<Dial>; 3],
     pub pages: BTreeMap<String, Page>,
-    /// Pages the deck moves to when you switch into a mode in the game.
+    /// Pages the deck moves to when you switch into a mode in the game, or
+    /// on "seated" (sitting at a ship's controls) and "on_foot" (leaving them).
     #[serde(default)]
     pub follow: BTreeMap<String, String>,
 }
@@ -101,9 +102,12 @@ impl Layout {
             self.pages.contains_key(name).then_some(()).ok_or(format!("no page called {name:?}"))
         };
         page(&self.start)?;
-        for (mode, p) in &self.follow {
+        for (mode, p) in self.follow.iter().filter(|(m, _)| !matches!(m.as_str(), "seated" | "on_foot")) {
             serde_json::from_value::<Mode>(serde_json::Value::String(mode.clone()))
                 .map_err(|_| format!("follow: no game mode called {mode:?}"))?;
+            page(p)?;
+        }
+        for p in ["seated", "on_foot"].iter().filter_map(|m| self.follow.get(*m)) {
             page(p)?;
         }
         let mut acts: Vec<&Act> = vec![];
