@@ -19,6 +19,8 @@ Unofficial; not affiliated with or endorsed by Cloud Imperium Games.
 Close the Logitech/Loupedeck software first: only one program can hold the deck.";
 
 const FEED_EVERY: Duration = Duration::from_millis(250);
+/// Volumes also change outside the deck, so they are read on a timer too.
+const MIX_EVERY: Duration = Duration::from_millis(500);
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -42,6 +44,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             if let Some(app) = args.get(1) {
                 let step = args.get(2).ok_or(USAGE)?.parse()?;
                 volume::change(app, step)?.ok_or(format!("{app} has made no sound yet"))?;
+            }
+            if let Ok((level, muted)) = volume::master() {
+                println!("{:3.0}%  the whole PC{}", level * 100.0, if muted { ", muted" } else { "" });
             }
             for s in volume::sessions()? {
                 println!("{:3.0}%  {}", s.volume * 100.0, s.app);
@@ -118,6 +123,7 @@ fn drive<P: std::io::Read + std::io::Write>(
     let mut shown = Shown { tiles: vec![None; TILE_COUNT], ..Default::default() };
     let mut first = true;
     let mut next_read = Instant::now();
+    let mut next_mix = Instant::now();
     let started = Instant::now();
     loop {
         if options.stop.is_some_and(|t| Instant::now() >= t) {
@@ -128,6 +134,11 @@ fn drive<P: std::io::Read + std::io::Write>(
                 say!("{:6.1}s {event:?} on page {}", started.elapsed().as_secs_f32(), engine.page());
             }
             engine.handle(&event, &mut System);
+            next_mix = Instant::now();
+        }
+        if Instant::now() >= next_mix {
+            engine.set_mix(volume::mix());
+            next_mix = Instant::now() + MIX_EVERY;
         }
         if let (Some(path), true) = (feed, Instant::now() >= next_read) {
             engine.set_ship(feed::read(path, SystemTime::now()), Instant::now());
@@ -167,6 +178,9 @@ fn preview(layout: Layout, png: &str, page: Option<String>) -> Result<(), Box<dy
     if let Some(page) = page {
         engine.show_page(&page)?;
     }
+    // Sample volumes, so the preview shows the readings.
+    let apps = ["StarCitizen.exe", "Discord.exe"].map(|a| volume::Session { app: a.to_owned(), volume: 0.24 });
+    engine.set_mix(volume::Mix { master: Some((1.0, false)), apps: apps.to_vec() });
     let mut fonts = Fonts::default();
     let all: Vec<_> = MAKERS.iter().map(|(_, _, l)| *l).chain([looks::NEUTRAL]).collect();
     let (columns, gap) = (2, 10);

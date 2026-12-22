@@ -4,7 +4,8 @@
 use crate::feed::{Mode, Ship};
 use crate::keys::{Code, Stroke};
 use crate::layout::{hex, Act, Key, Layout};
-use crate::looks::{self, Look};
+use crate::looks::{self, Look, MAKERS};
+use crate::volume::Mix;
 use deck::Event;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -46,6 +47,8 @@ pub struct TileView {
 #[derive(Debug, Clone, PartialEq)]
 pub struct StripView {
     pub labels: [Option<String>; 3],
+    /// A volume dial's reading, under its label.
+    pub values: [Option<String>; 3],
     pub look: Look,
 }
 
@@ -67,6 +70,10 @@ pub struct Engine {
     mode: Option<Mode>,
     /// Right dials now doing their second job.
     switched: [bool; 3],
+    /// A look picked by hand, by its place in MAKERS; the one past the end is
+    /// neutral. None follows the ship.
+    trying: Option<usize>,
+    mix: Mix,
 }
 
 impl Engine {
@@ -82,6 +89,15 @@ impl Engine {
             look_seen: None,
             mode: None,
             switched: [false; 3],
+            trying: None,
+            mix: Mix::default(),
+        }
+    }
+
+    fn shown_look(&self) -> Look {
+        match self.trying {
+            Some(i) => MAKERS.get(i).map_or(looks::NEUTRAL, |(_, _, look)| *look),
+            None => self.look,
         }
     }
 
@@ -182,6 +198,27 @@ impl Engine {
         }
     }
 
+    /// Takes the latest volumes, for the labels beside the dials.
+    pub fn set_mix(&mut self, mix: Mix) {
+        self.mix = mix;
+    }
+
+    /// The volume a dial turns, if it turns one.
+    fn reading(&self, dial: &crate::layout::Dial) -> Option<String> {
+        let percent = |v: f32| format!("{:.0}%", v * 100.0);
+        match dial.right.as_ref()? {
+            Act::AppVolume { app, .. } => {
+                let found = self.mix.apps.iter().find(|s| s.app.eq_ignore_ascii_case(app));
+                // An app has no volume until it makes a sound.
+                Some(found.map_or("--".to_owned(), |s| percent(s.volume)))
+            }
+            Act::Tap { keys } if keys == "VolumeUp" => {
+                self.mix.master.map(|(v, muted)| if muted { "Muted".to_owned() } else { percent(v) })
+            }
+            _ => None,
+        }
+    }
+
     fn has_other(&self, id: u8) -> bool {
         self.layout.right_dials[usize::from(id - 4)].as_ref().is_some_and(|d| d.other.is_some())
     }
@@ -226,6 +263,10 @@ impl Engine {
             }
             Act::Wheel { step } => out.wheel(*step),
             Act::AppVolume { app, step } => out.app_volume(app, *step),
+            Act::NextLook => {
+                let next = self.trying.map_or(0, |i| i + 1);
+                self.trying = (next <= MAKERS.len()).then_some(next);
+            }
             Act::SameAsKey { key: n } => self.press_key(n - 1, holder, out),
             Act::Unset | Act::Show => {}
         }
@@ -287,16 +328,20 @@ impl Engine {
             _ => None,
         };
         let gauge = key.gauge.and_then(|g| ship?.gauge(g));
-        Some(TileView { label: key.label.clone(), state, look: self.look, gauge, detail })
+        Some(TileView { label: key.label.clone(), state, look: self.shown_look(), gauge, detail })
     }
 
     pub fn strip(&self, right: bool) -> StripView {
         let page = &self.layout.pages[&self.page].dials;
-        let labels = [0, 1, 2].map(|i| {
-            let dial = if right { self.right_dial(i) } else { page[i].as_ref() };
-            dial.map(|d| d.label.clone())
-        });
-        StripView { labels, look: self.look }
+        let look = self.shown_look();
+        let dials = [0, 1, 2].map(|i| if right { self.right_dial(i) } else { page[i].as_ref() });
+        let mut labels = dials.map(|d| d.map(|d| d.label.clone()));
+        let values = dials.map(|d| d.and_then(|d| self.reading(d)));
+        // The top right label names a look being tried on.
+        if right && self.trying.is_some() {
+            labels[0] = Some(look.name.to_owned());
+        }
+        StripView { labels, values, look }
     }
 
     /// Lights for physical buttons 2 to 8; the first is the deck's own.
@@ -311,7 +356,7 @@ impl Engine {
                 let b = self.layout.buttons[i].as_ref();
                 let here = b.and_then(|b| b.page.as_ref()) == Some(&self.page);
                 let rgb = match b {
-                    _ if here => self.look.frame_color,
+                    _ if here => self.shown_look().frame_color,
                     Some(b) => b.light.as_deref().and_then(hex).unwrap_or([0; 3]),
                     None => [0; 3],
                 };
@@ -411,8 +456,8 @@ mod tests {
         assert_eq!(e.page(), "Cargo");
         e.handle(&Event::Knob { id: 1, delta: -2 }, &mut n);
         assert_eq!(n.0, ["4Av", "4A^", "4Av", "4A^"]); // tractor reach in, twice
-        e.handle(&Event::Button { id: 13, pressed: true }, &mut n); // Escape, held
-        e.handle(&Event::Button { id: 13, pressed: false }, &mut n);
+        e.handle(&Event::Button { id: 12, pressed: true }, &mut n); // Escape, held
+        e.handle(&Event::Button { id: 12, pressed: false }, &mut n);
         assert_eq!(&n.0[4..], ["01v", "01^"]);
     }
 
@@ -436,6 +481,41 @@ mod tests {
         press(&mut e, &mut n);
         e.handle(&Event::Knob { id: 6, delta: 1 }, &mut n);
         assert_eq!(n.0, ["AMPLibraryAgent.exe 2", "Discord.exe 2"]);
+    }
+
+    #[test]
+    fn volume_dials_show_their_percentages() {
+        use crate::volume::Session;
+        let (mut e, mut n) = (engine(), Notebook::default());
+        let session = |app: &str, volume| Session { app: app.to_owned(), volume };
+        let apps = vec![session("starcitizen.exe", 0.24), session("AMPLibraryAgent.exe", 0.5)];
+        e.set_mix(Mix { master: Some((0.4, false)), apps: apps.clone() });
+        let shown = |e: &Engine| e.strip(true).values.map(|v| v.unwrap_or_default());
+        assert_eq!(shown(&e), ["40%", "24%", "--"]);
+        e.handle(&Event::Button { id: 6, pressed: true }, &mut n);
+        e.set_mix(Mix { master: Some((0.4, true)), apps });
+        assert_eq!(shown(&e), ["Muted", "24%", "50%"]);
+        assert_eq!(e.strip(false).values, [None, None, None]);
+    }
+
+    #[test]
+    fn a_button_tries_on_every_look_then_follows_the_ship() {
+        let (mut e, mut n) = (engine(), Notebook::default());
+        assert_eq!(e.strip(true).labels[0].as_deref(), Some("Volume"));
+        let mut seen = vec![];
+        for _ in 0..=MAKERS.len() {
+            e.handle(&Event::Button { id: 13, pressed: true }, &mut n);
+            e.handle(&Event::Button { id: 13, pressed: false }, &mut n);
+            // A feed reading must not undo the choice.
+            e.set_ship(None, Instant::now());
+            let look = e.tile(0).unwrap().look;
+            assert_eq!(e.strip(true).labels[0].as_deref(), Some(look.name));
+            seen.push(look.name);
+        }
+        assert_eq!((seen[0], seen[5], seen[12]), ("Aegis", "RSI", "Neutral"));
+        e.handle(&Event::Button { id: 13, pressed: true }, &mut n);
+        assert_eq!(e.strip(true).labels[0].as_deref(), Some("Volume"));
+        assert!(n.0.is_empty(), "trying looks must send nothing");
     }
 
     #[test]

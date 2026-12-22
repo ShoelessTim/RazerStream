@@ -23,6 +23,24 @@ pub struct Session {
     pub volume: f32,
 }
 
+/// Every volume a dial can show.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Mix {
+    /// The whole PC's volume from 0 to 1, and whether it is muted.
+    pub master: Option<(f32, bool)>,
+    pub apps: Vec<Session>,
+}
+
+/// Reads them all; whatever cannot be read is left out.
+pub fn mix() -> Mix {
+    Mix { master: master().ok(), apps: sessions().unwrap_or_default() }
+}
+
+#[cfg(not(windows))]
+pub fn master() -> Result<(f32, bool), String> {
+    Err("the volume reading needs Windows".to_owned())
+}
+
 #[cfg(not(windows))]
 pub fn sessions() -> Result<Vec<Session>, String> {
     Err("per-app volume needs Windows".to_owned())
@@ -34,7 +52,7 @@ pub fn change(_app: &str, _step: i32) -> Result<Option<f32>, String> {
 }
 
 #[cfg(windows)]
-pub use windows::{change, sessions};
+pub use windows::{change, master, sessions};
 
 #[cfg(windows)]
 mod windows {
@@ -52,7 +70,10 @@ mod windows {
     const I_SESSION_CONTROL2: GUID = GUID::from_u128(0xBFB7FF88_7239_4FC9_8FA2_07C950BE9C6D);
     const I_SIMPLE_VOLUME: GUID = GUID::from_u128(0x87CE5498_68D6_44E5_9215_6DA47EF883D8);
 
+    const I_ENDPOINT_VOLUME: GUID = GUID::from_u128(0x5CDF2C82_841E_4546_9722_0CF74078229A);
+
     const PLAYBACK: i32 = 0; // eRender
+    const EVERYDAY: i32 = 0; // eConsole
     const ACTIVE: u32 = 1; // DEVICE_STATE_ACTIVE
 
     type Raw = *mut c_void;
@@ -115,15 +136,51 @@ mod windows {
         Ok(Com(raw))
     }
 
-    /// Runs `each` on every named playback session on every active device.
-    fn visit(mut each: impl FnMut(&str, &Com) -> Result<(), String>) -> Result<(), String> {
-        // SAFETY: slots and signatures follow mmdeviceapi.h and audiopolicy.h.
+    fn device_list() -> Result<Com, String> {
+        // SAFETY: the pointers are valid and `made` checks the result.
         unsafe {
             // Fails harmlessly if this thread already chose another mode.
             CoInitializeEx(null(), COINIT_MULTITHREADED as u32);
-            let devices = made("opening the device list", |out| {
+            made("opening the device list", |out| {
                 CoCreateInstance(&DEVICE_ENUMERATOR, null_mut(), CLSCTX_ALL, &I_DEVICE_ENUMERATOR, out)
+            })
+        }
+    }
+
+    /// Asks a device for one of its services.
+    fn activate(device: &Com, id: &GUID) -> Result<Com, String> {
+        // SAFETY: slot 3 of IMMDevice is Activate.
+        unsafe {
+            let f: unsafe extern "system" fn(Raw, *const GUID, u32, *const c_void, *mut Raw) -> HRESULT =
+                device.method(3);
+            made("opening the mixer", |out| f(device.0, id, CLSCTX_ALL, null(), out))
+        }
+    }
+
+    /// The volume of the PC's default speakers, and whether they are muted.
+    pub fn master() -> Result<(f32, bool), String> {
+        let devices = device_list()?;
+        // SAFETY: slots and signatures follow mmdeviceapi.h and endpointvolume.h.
+        unsafe {
+            let speakers = made("finding the speakers", |out| {
+                let f: unsafe extern "system" fn(Raw, i32, i32, *mut Raw) -> HRESULT = devices.method(4);
+                f(devices.0, PLAYBACK, EVERYDAY, out)
             })?;
+            let volume = activate(&speakers, &I_ENDPOINT_VOLUME)?;
+            let (mut level, mut muted) = (0f32, 0i32);
+            let f: unsafe extern "system" fn(Raw, *mut f32) -> HRESULT = volume.method(9);
+            check("reading the volume", f(volume.0, &mut level))?;
+            let f: unsafe extern "system" fn(Raw, *mut i32) -> HRESULT = volume.method(15);
+            check("reading mute", f(volume.0, &mut muted))?;
+            Ok((level, muted != 0))
+        }
+    }
+
+    /// Runs `each` on every named playback session on every active device.
+    fn visit(mut each: impl FnMut(&str, &Com) -> Result<(), String>) -> Result<(), String> {
+        let devices = device_list()?;
+        // SAFETY: slots and signatures follow mmdeviceapi.h and audiopolicy.h.
+        unsafe {
             let list = made("listing devices", |out| {
                 let f: unsafe extern "system" fn(Raw, i32, u32, *mut Raw) -> HRESULT = devices.method(3);
                 f(devices.0, PLAYBACK, ACTIVE, out)
@@ -134,12 +191,7 @@ mod windows {
             for i in 0..count {
                 // A device can vanish while we look; skip it.
                 let Ok(device) = list.item(4, i, "opening a device") else { continue };
-                let manager = made("opening the mixer", |out| {
-                    let f: unsafe extern "system" fn(Raw, *const GUID, u32, *const c_void, *mut Raw) -> HRESULT =
-                        device.method(3);
-                    f(device.0, &I_SESSION_MANAGER2, CLSCTX_ALL, null(), out)
-                });
-                let Ok(manager) = manager else { continue };
+                let Ok(manager) = activate(&device, &I_SESSION_MANAGER2) else { continue };
                 let sessions = manager.get(5, "listing sessions")?;
                 let mut count = 0i32;
                 let f: unsafe extern "system" fn(Raw, *mut i32) -> HRESULT = sessions.method(3);

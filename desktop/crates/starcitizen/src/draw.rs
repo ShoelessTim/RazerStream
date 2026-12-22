@@ -178,7 +178,12 @@ pub fn strip(view: &StripView, fonts: &mut Fonts) -> Picture {
         let Ok(()) = Rectangle::new(Point::new(4, y + 4), Size::new(52, 82))
             .into_styled(PrimitiveStyle::with_fill(c(look.back)))
             .draw(&mut pic);
-        label(&mut pic, text, look.value, fonts.get(&look), 30, (y + 4)..(y + 86), 14.0);
+        let Some(value) = &view.values[row] else {
+            label(&mut pic, text, look.value, fonts.get(&look), 30, (y + 4)..(y + 86), 14.0);
+            continue;
+        };
+        label(&mut pic, text, look.value, fonts.get(&look), 30, (y + 10)..(y + 46), 14.0);
+        label(&mut pic, value, look.gauge, fonts.get(&look), 30, (y + 44)..(y + 80), 19.0);
     }
     pic
 }

@@ -50,7 +50,12 @@ targets).
 The right dials set the volume of the PC, the game and Discord. Give a right
 dial an `other` job in the layout and pressing it switches between the two; the
 last one switches to Apple Music. An app can be turned down once it has made a
-sound. `rstream-starcitizen volume` lists the names to use.
+sound; until then its reading is two dashes. `rstream-starcitizen volume` lists
+the names to use.
+
+A button set to `next_look` tries on each maker's look in turn, naming it at the
+top right, then goes back to following your ship. In the default layout that is
+round button 6, and Escape is button 5.
 
 Unofficial; not affiliated with or endorsed by Cloud Imperium Games. It uses no
 game artwork, logos or fonts and no Cloud Imperium SDK code.

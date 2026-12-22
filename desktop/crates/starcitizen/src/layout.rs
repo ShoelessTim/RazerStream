@@ -72,6 +72,8 @@ pub enum Act {
     Wheel { step: i32 },
     /// One app's volume, in percent.
     AppVolume { app: String, step: i32 },
+    /// Tries on the next ship maker's look, then goes back to the ship's own.
+    NextLook,
     /// Does whatever key `key` (1 to 12) on the same page does.
     SameAsKey { key: usize },
     /// Not bound yet: shows its name, sends nothing.

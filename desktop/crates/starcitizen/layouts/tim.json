@@ -8,8 +8,8 @@
     { "page": "Cargo", "light": "AA3700" },
     { "page": "On Foot", "light": "AA3700" },
     { "page": "Targeting", "light": "AA3700" },
-    null,
     { "do": "hold", "keys": "Escape" },
+    { "do": "next_look", "light": "AA3700" },
     { "do": "hold", "keys": "PrintScreen", "light": "AA3700" }
   ],
   "right_dials": [
