@@ -24,6 +24,12 @@ const HANDSHAKE: &[u8] =
 const HANDSHAKE_END: &[u8] = b"\r\n\r\n";
 // A deck still upgraded from an earlier session never replies to the handshake.
 const HANDSHAKE_WAIT: Duration = Duration::from_millis(1500);
+const ANSWER_WAIT: Duration = Duration::from_secs(1);
+// A deck just taken from other software can ignore the first session: it
+// accepts every picture and shows none. Closing the port and opening it again
+// gives it a fresh start.
+const CONNECT_TRIES: usize = 3;
+const REOPEN_PAUSE: Duration = Duration::from_secs(1);
 // Back to back image writes overrun the deck's buffer and nothing renders.
 const IMAGE_PACING: Duration = Duration::from_millis(60);
 
@@ -49,30 +55,51 @@ pub struct Deck<P> {
 }
 
 impl Deck<Box<dyn serialport::SerialPort>> {
+    /// Connects to a deck that answers. A silent one is an error, never a
+    /// session that looks fine and draws nothing.
     pub fn connect() -> io::Result<Self> {
-        let mut port = serialport::new(find_port()?, 9600)
-            .timeout(Duration::from_millis(100))
-            .open()?;
-        port.write_data_terminal_ready(true)?;
-        Self::open(port)
+        let mut tries = 1;
+        loop {
+            let mut port = serialport::new(find_port()?, 9600)
+                .timeout(Duration::from_millis(100))
+                .open()?;
+            port.write_data_terminal_ready(true)?;
+            match Self::open(port) {
+                Err(e) if e.kind() == io::ErrorKind::TimedOut && tries < CONNECT_TRIES => {
+                    tries += 1;
+                    std::thread::sleep(REOPEN_PAUSE);
+                }
+                result => return result,
+            }
+        }
     }
 }
 
 impl<P: Read + Write> Deck<P> {
-    pub fn open(mut port: P) -> io::Result<Self> {
-        port.write_all(HANDSHAKE)?;
+    /// Starts a session. Times out if the deck shows no sign of life.
+    pub fn open(port: P) -> io::Result<Self> {
+        let mut deck = Self { port, frames: Reassembler::default(), transaction: 0 };
+        deck.port.write_all(HANDSHAKE)?;
         let deadline = Instant::now() + HANDSHAKE_WAIT;
         let mut reply = Vec::new();
-        let mut frames = Reassembler::default();
         while Instant::now() < deadline {
-            reply.extend(read_some(&mut port)?);
+            reply.extend(read_some(&mut deck.port)?);
             if let Some(at) = reply.windows(4).position(|w| w == HANDSHAKE_END) {
                 // Events can arrive in the same read as the end of the reply.
-                frames.push(&reply[at + HANDSHAKE_END.len()..]);
-                break;
+                deck.frames.push(&reply[at + HANDSHAKE_END.len()..]);
+                return Ok(deck);
             }
         }
-        Ok(Self { port, frames, transaction: 0 })
+        // Perhaps still upgraded: then it answers a question instead.
+        deck.frames.push(&reply);
+        deck.send(&Command::Version)?;
+        let deadline = Instant::now() + ANSWER_WAIT;
+        while Instant::now() < deadline {
+            if !deck.poll()?.is_empty() {
+                return Ok(deck);
+            }
+        }
+        Err(io::Error::new(io::ErrorKind::TimedOut, "the deck did not answer"))
     }
 
     /// Waits briefly for input and returns whatever the deck reported. An error
@@ -158,6 +185,21 @@ mod tests {
         let mut deck = Deck::open(port).unwrap();
         assert!(deck.port.written.ends_with(b"\n\n"));
         assert_eq!(deck.poll().unwrap(), [Event::Button { id: 8, pressed: true }]);
+    }
+
+    #[test]
+    fn a_silent_deck_is_not_connected() {
+        let result = Deck::open(FakePort::default());
+        assert_eq!(result.err().map(|e| e.kind()), Some(io::ErrorKind::TimedOut));
+    }
+
+    #[test]
+    fn a_deck_still_upgraded_answers_with_its_version() {
+        let port = FakePort {
+            reads: VecDeque::from([b"\x82\x06\x06\x07\x01\x00\x02\x05".to_vec()]),
+            ..Default::default()
+        };
+        assert!(Deck::open(port).is_ok());
     }
 
     #[test]
