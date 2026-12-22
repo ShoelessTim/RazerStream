@@ -44,6 +44,8 @@ pub struct Dial {
     pub left: Option<Act>,
     pub right: Option<Act>,
     pub press: Option<Act>,
+    /// A second job for a right dial; pressing it switches between the two.
+    pub other: Option<Box<Dial>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -117,7 +119,24 @@ impl Layout {
             }
         }
         fn dials(d: &[Option<Dial>; 3]) -> Vec<&Act> {
-            d.iter().flatten().flat_map(|d| [&d.left, &d.right, &d.press]).flatten().collect()
+            d.iter()
+                .flatten()
+                .flat_map(|d| [Some(d), d.other.as_deref()])
+                .flatten()
+                .flat_map(|d| [&d.left, &d.right, &d.press])
+                .flatten()
+                .collect()
+        }
+        for d in self.right_dials.iter().flatten() {
+            let Some(other) = &d.other else { continue };
+            if d.press.is_some() || other.press.is_some() || other.other.is_some() {
+                return Err(format!("{}: pressing this dial already switches it", d.label));
+            }
+        }
+        for (name, p) in &self.pages {
+            if p.dials.iter().flatten().any(|d| d.other.is_some()) {
+                return Err(format!("{name}: only a right dial can have a second job"));
+            }
         }
         acts.extend(dials(&self.right_dials));
         for (name, p) in &self.pages {
@@ -165,5 +184,9 @@ mod tests {
         let good = include_str!("../layouts/tim.json");
         assert!(Layout::parse(&good.replace("\"keys\": \"N\"", "\"keys\": \"Nope\"")).is_err());
         assert!(Layout::parse(&good.replace("\"page\": \"Cargo\"", "\"page\": \"Cargoo\"")).is_err());
+        // A press cannot both switch the dial and do something else.
+        let both = good.replace("\"other\":", "\"press\": { \"do\": \"tap\", \"keys\": \"N\" }, \"other\":");
+        assert_ne!(both, good);
+        assert!(Layout::parse(&both).is_err());
     }
 }

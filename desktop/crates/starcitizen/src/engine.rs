@@ -65,6 +65,8 @@ pub struct Engine {
     look: Look,
     look_seen: Option<Instant>,
     mode: Option<Mode>,
+    /// Right dials now doing their second job.
+    switched: [bool; 3],
 }
 
 impl Engine {
@@ -79,6 +81,7 @@ impl Engine {
             look: looks::NEUTRAL,
             look_seen: None,
             mode: None,
+            switched: [false; 3],
         }
     }
 
@@ -133,6 +136,10 @@ impl Engine {
                 }
                 let holder = Holder::Control(id);
                 match id {
+                    4..=6 if self.has_other(id) => {
+                        let on = &mut self.switched[usize::from(id - 4)];
+                        *on = !*on;
+                    }
                     1..=6 => {
                         if let Some(act) = self.dial(id).and_then(|d| d.press.clone()) {
                             self.run(&act, None, holder, out);
@@ -146,6 +153,10 @@ impl Engine {
                 let Some(dial) = self.dial(id) else { return };
                 let act = if delta < 0 { dial.left.clone() } else { dial.right.clone() };
                 let Some(act) = act else { return };
+                // A fast spin is one volume change, not a queue of them.
+                if let Act::AppVolume { app, step } = &act {
+                    return out.app_volume(app, step * i32::from(delta).abs());
+                }
                 for _ in 0..delta.unsigned_abs() {
                     self.run(&act, None, Holder::Control(0), out);
                 }
@@ -157,9 +168,22 @@ impl Engine {
     fn dial(&self, id: u8) -> Option<&crate::layout::Dial> {
         match id {
             1..=3 => self.layout.pages[&self.page].dials[usize::from(id - 1)].as_ref(),
-            4..=6 => self.layout.right_dials[usize::from(id - 4)].as_ref(),
+            4..=6 => self.right_dial(usize::from(id - 4)),
             _ => None,
         }
+    }
+
+    /// A right dial in the job it is doing now.
+    fn right_dial(&self, index: usize) -> Option<&crate::layout::Dial> {
+        let dial = self.layout.right_dials[index].as_ref()?;
+        match &dial.other {
+            Some(other) if self.switched[index] => Some(other),
+            _ => Some(dial),
+        }
+    }
+
+    fn has_other(&self, id: u8) -> bool {
+        self.layout.right_dials[usize::from(id - 4)].as_ref().is_some_and(|d| d.other.is_some())
     }
 
     fn press_button(&mut self, index: usize, holder: Holder, out: &mut impl Output) {
@@ -267,8 +291,12 @@ impl Engine {
     }
 
     pub fn strip(&self, right: bool) -> StripView {
-        let dials = if right { &self.layout.right_dials } else { &self.layout.pages[&self.page].dials };
-        StripView { labels: dials.clone().map(|d| d.map(|d| d.label)), look: self.look }
+        let page = &self.layout.pages[&self.page].dials;
+        let labels = [0, 1, 2].map(|i| {
+            let dial = if right { self.right_dial(i) } else { page[i].as_ref() };
+            dial.map(|d| d.label.clone())
+        });
+        StripView { labels, look: self.look }
     }
 
     /// Lights for physical buttons 2 to 8; the first is the deck's own.
@@ -386,6 +414,28 @@ mod tests {
         e.handle(&Event::Button { id: 13, pressed: true }, &mut n); // Escape, held
         e.handle(&Event::Button { id: 13, pressed: false }, &mut n);
         assert_eq!(&n.0[4..], ["01v", "01^"]);
+    }
+
+    #[test]
+    fn volume_dials_reach_the_apps_and_the_last_one_switches() {
+        let (mut e, mut n) = (engine(), Notebook::default());
+        e.handle(&Event::Knob { id: 5, delta: 3 }, &mut n);
+        e.handle(&Event::Knob { id: 6, delta: -1 }, &mut n);
+        assert_eq!(n.0, ["StarCitizen.exe 6", "Discord.exe -2"]);
+        assert_eq!(e.strip(true).labels[2].as_deref(), Some("Discord"));
+        n.0.clear();
+        let press = |e: &mut Engine, n: &mut Notebook| {
+            e.handle(&Event::Button { id: 6, pressed: true }, n);
+            e.handle(&Event::Button { id: 6, pressed: false }, n);
+        };
+        press(&mut e, &mut n);
+        assert_eq!(e.strip(true).labels[2].as_deref(), Some("Music"));
+        // The job stays the same on every page.
+        e.handle(&Event::Button { id: 9, pressed: true }, &mut n);
+        e.handle(&Event::Knob { id: 6, delta: 1 }, &mut n);
+        press(&mut e, &mut n);
+        e.handle(&Event::Knob { id: 6, delta: 1 }, &mut n);
+        assert_eq!(n.0, ["AMPLibraryAgent.exe 2", "Discord.exe 2"]);
     }
 
     #[test]

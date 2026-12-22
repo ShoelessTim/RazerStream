@@ -39,8 +39,11 @@ impl Output for System {
     }
 
     fn app_volume(&mut self, app: &str, step: i32) {
-        // Per-app volume needs the Windows audio session API; not built yet.
-        let _ = (app, step);
+        match crate::volume::change(app, step) {
+            Ok(Some(_)) => {}
+            Ok(None) => eprintln!("{app} has made no sound yet, so it has no volume to change"),
+            Err(e) => eprintln!("{e}"),
+        }
     }
 
     fn pause(&mut self, time: Duration) {

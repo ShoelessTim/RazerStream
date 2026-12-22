@@ -40,11 +40,17 @@ its own. Keys marked `unset` in the layout show dimmed until a key is chosen.
 cargo run -p starcitizen -- check                 # load the layout, report mistakes
 cargo run -p starcitizen -- preview looks.png     # every ship look; no deck needed
 cargo run -p starcitizen -- run                   # drive the deck (Windows sends keys)
+cargo run -p starcitizen -- volume                # list each app's volume (Windows)
 ```
 
 Close the Logitech software first: only one program can hold the deck. Not
-built yet: per-app volume dials (game, Discord), key icons, a target-info
-key (the game's feed does not report targets).
+built yet: key icons, a target-info key (the game's feed does not report
+targets).
+
+The right dials set the volume of the PC, the game and Discord. Give a right
+dial an `other` job in the layout and pressing it switches between the two; the
+last one switches to Apple Music. An app can be turned down once it has made a
+sound. `rstream-starcitizen volume` lists the names to use.
 
 Unofficial; not affiliated with or endorsed by Cloud Imperium Games. It uses no
 game artwork, logos or fonts and no Cloud Imperium SDK code.

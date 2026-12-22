@@ -15,7 +15,8 @@
   "right_dials": [
     { "label": "Volume", "left": { "do": "tap", "keys": "VolumeDown" }, "right": { "do": "tap", "keys": "VolumeUp" }, "press": { "do": "tap", "keys": "VolumeMute" } },
     { "label": "Game vol", "left": { "do": "app_volume", "app": "StarCitizen.exe", "step": -2 }, "right": { "do": "app_volume", "app": "StarCitizen.exe", "step": 2 } },
-    { "label": "Discord", "left": { "do": "app_volume", "app": "Discord.exe", "step": -2 }, "right": { "do": "app_volume", "app": "Discord.exe", "step": 2 } }
+    { "label": "Discord", "left": { "do": "app_volume", "app": "Discord.exe", "step": -2 }, "right": { "do": "app_volume", "app": "Discord.exe", "step": 2 },
+      "other": { "label": "Music", "left": { "do": "app_volume", "app": "AMPLibraryAgent.exe", "step": -2 }, "right": { "do": "app_volume", "app": "AMPLibraryAgent.exe", "step": 2 } } }
   ],
   "pages": {
     "Flight": {

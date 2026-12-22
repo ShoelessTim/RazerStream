@@ -3,7 +3,7 @@ use starcitizen::draw::{self, Fonts, Picture};
 use starcitizen::engine::{Engine, State, StripView, TileView};
 use starcitizen::layout::Layout;
 use starcitizen::looks::{self, MAKERS};
-use starcitizen::{feed, output::System};
+use starcitizen::{feed, output::System, volume};
 use std::error::Error;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
@@ -13,6 +13,7 @@ rstream-starcitizen run [--for SECONDS] [--events] [--layout FILE] [--feed FILE]
                                                         drive the deck; --events logs every press
 rstream-starcitizen check [--layout FILE]               load a layout and report mistakes
 rstream-starcitizen preview PNG [--page NAME] [--layout FILE]   draw every ship look; no deck needed
+rstream-starcitizen volume [APP STEP]                   list app volumes, or move one by STEP percent
 
 Unofficial; not affiliated with or endorsed by Cloud Imperium Games.
 Close the Logitech/Loupedeck software first: only one program can hold the deck.";
@@ -37,6 +38,16 @@ fn main() -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         Some("preview") => preview(layout, args.get(1).ok_or(USAGE)?, option("--page")),
+        Some("volume") => {
+            if let Some(app) = args.get(1) {
+                let step = args.get(2).ok_or(USAGE)?.parse()?;
+                volume::change(app, step)?.ok_or(format!("{app} has made no sound yet"))?;
+            }
+            for s in volume::sessions()? {
+                println!("{:3.0}%  {}", s.volume * 100.0, s.app);
+            }
+            Ok(())
+        }
         _ => Err(USAGE.into()),
     }
 }
