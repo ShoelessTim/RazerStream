@@ -32,8 +32,9 @@ state (gear, lights, VTOL, doors, power, quantum, missile warning) from a
 telemetry file on the same PC. The Targeting page adds live shield bars per
 face, hull health, decoy and noise counts, and the round buttons flash red
 while a missile is locked on. Switching to guns or missiles in the game moves
-the deck to Targeting, and mining or scanning moves it to Mining; it only
-changes the screen. It never talks to the game and never presses anything on
+the deck to Targeting, and mining or scanning moves it to Mining. It never
+jumps back on its own; a round button takes you back. It only changes the
+screen. It never talks to the game and never presses anything on
 its own. Keys marked `unset` in the layout show dimmed until a key is chosen.
 
 ```sh

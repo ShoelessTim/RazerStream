@@ -438,9 +438,9 @@ mod tests {
         assert_eq!(e.page(), "Flight");
         e.set_ship(ship(r#"{"t":1000000,"vehicle.state.class_name":"MISC_Prospector","actor.state.operator_mode":7}"#), now);
         assert_eq!(e.page(), "Mining");
-        // Back to plain flying returns to Flight with no press.
+        // Back to plain flying stays put: the deck never jumps back.
         e.set_ship(ship(r#"{"t":1000000,"vehicle.state.class_name":"MISC_Prospector","actor.state.operator_mode":2}"#), now);
-        assert_eq!(e.page(), "Flight");
+        assert_eq!(e.page(), "Mining");
         assert!(n.0.is_empty());
     }
 

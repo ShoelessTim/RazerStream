@@ -1,7 +1,7 @@
 {
   "about": "Tim's Star Citizen deck, copied from his Loupedeck profile on 2026-12-21. Targeting keys Insert, Delete, Minus, Equals, Period, 8 and Semicolon are spare keys added to his game binds for shields, guns mode and fewer missiles. Keys run left to right, four per row. Key names are those in keys.rs.",
   "start": "Flight",
-  "follow": { "flight": "Flight", "quantum": "Flight", "guns": "Targeting", "missiles": "Targeting", "mining": "Mining", "scanning": "Mining" },
+  "follow": { "guns": "Targeting", "missiles": "Targeting", "mining": "Mining", "scanning": "Mining" },
   "buttons": [
     { "page": "Flight" },
     { "page": "Mining", "light": "AA3700" },
