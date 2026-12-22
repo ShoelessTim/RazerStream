@@ -46,6 +46,8 @@ pub struct TileView {
     pub icon: Option<String>,
     /// The word in the lower window.
     pub legend: Option<String>,
+    /// The word only shows while the key is lit.
+    pub quiet: bool,
     /// How brightly the key is lit, 0 to draw::LAMP_FULL.
     pub lamp: u8,
     /// A finger is on it.
@@ -389,10 +391,11 @@ impl Engine {
             State::On => key.legend.clone(),
             _ => key.legend_off.clone().or_else(|| key.legend.clone()),
         };
+        let quiet = key.legend_off.is_none();
         let lamp = self.lamps[index];
         let pressed = self.touched.is_some_and(|(_, tile)| tile == index);
         let danger = key.danger;
-        Some(TileView { label: key.label.clone(), state, look: self.shown_look(), gauge, detail, icon, legend, lamp, pressed, danger })
+        Some(TileView { label: key.label.clone(), state, look: self.shown_look(), gauge, detail, icon, legend, quiet, lamp, pressed, danger })
     }
 
     pub fn strip(&self, right: bool) -> StripView {

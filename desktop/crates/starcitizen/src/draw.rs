@@ -143,6 +143,7 @@ fn shaded(color: [u8; 3], amount: f32) -> [u8; 3] {
 
 /// An aircraft push switch in the maker's shape: a bezel, a window with the
 /// icon and name, and below it a legend that lights when the system is on.
+/// Only lit keys are bright; the rest stay quiet, as in a dark cockpit.
 pub fn tile(view: &TileView, fonts: &mut Fonts) -> Picture {
     let look = view.look;
     let warning = view.state == State::Warning;
@@ -158,35 +159,36 @@ pub fn tile(view: &TileView, fonts: &mut Fonts) -> Picture {
         gauge = [255, 70, 62];
     }
     let (bezel, ink, window) = if plain {
-        (mix(back, frame, 0.6), value, mix(back, frame, 0.2))
+        (mix(back, frame, 0.34), value, mix(back, frame, 0.08))
     } else if warning {
         (mix(back, frame, lamp), WHITE, mix([92, 14, 14], [225, 36, 34], lamp))
     } else {
         (
-            mix(mix(back, frame, 0.3), frame, lamp),
+            mix(mix(back, frame, 0.24), frame, lamp),
             mix(mix(back, value, 0.52), mix(value, WHITE, 0.25), lamp),
-            mix(mix(back, frame, 0.1), mix(back, frame, 0.34), lamp),
+            mix(mix(back, frame, 0.05), mix(back, frame, 0.2), lamp),
         )
     };
     let bezel_width = match look.frame {
-        Frame::Hairline => 1.6,
-        Frame::Brackets => 2.6,
-        _ => 3.0,
+        Frame::Hairline => 1.2,
+        Frame::Brackets => 2.2,
+        _ => 2.0,
     };
-    // A strip of hazard stripes takes 9.5 pixels from the top or bottom.
+    let word = view.legend.as_ref().filter(|_| lamp > 0.0 || !view.quiet);
+    // Hazard stripes take 6.5 pixels from the top or bottom of a lit key.
     let (mut top, mut bottom) = (A + bezel_width + 2.0, B - bezel_width - 2.0);
     let stripe = match look.frame {
-        Frame::StripeTop => {
-            top += 9.5;
-            Some(top - 9.5)
+        Frame::StripeTop if lamp > 0.0 && word.is_some() => {
+            top += 6.5;
+            Some(top - 6.5)
         }
-        Frame::StripeBottom => {
-            bottom -= 9.5;
+        Frame::StripeBottom if lamp > 0.0 && word.is_some() => {
+            bottom -= 6.5;
             Some(bottom + 1.5)
         }
         _ => None,
     };
-    let split = view.legend.as_ref().map(|_| bottom - 20.5);
+    let split = word.map(|_| bottom - 20.5);
     let lower = split.unwrap_or(bottom);
     let tall = lower - top;
     let push = if view.pressed { 1.5 } else { 0.0 };
@@ -199,7 +201,7 @@ pub fn tile(view: &TileView, fonts: &mut Fonts) -> Picture {
     } else if split.is_some() {
         (tall * 0.58, top + tall * 0.36, lower - tall * 0.17)
     } else {
-        (if stripe.is_some() { 31.0 } else { 35.0 }, top + tall * 0.4, lower - tall * 0.17)
+        (35.0, top + tall * 0.4, lower - tall * 0.17)
     };
     if beside {
         size = 27.0;
@@ -218,17 +220,17 @@ pub fn tile(view: &TileView, fonts: &mut Fonts) -> Picture {
             let mut px = [0f32; 3];
             // The bezel, lit from above; a pressed key loses the light.
             let down = ((p.1 - A) / (B - A)).clamp(0.0, 1.0);
-            let light = if view.pressed { 0.72 + 0.25 * down } else { 1.18 - 0.42 * down };
+            let light = if view.pressed { 0.72 + 0.25 * down } else { 1.06 - 0.14 * down };
             let mut ring = (0.5 - d).min(d + bezel_width + 0.5).clamp(0.0, 1.0);
             if look.frame == Frame::Brackets {
                 let near = |v: f32| !(A + 21.0..=B - 21.0).contains(&v);
-                ring *= if near(p.0) && near(p.1) { 1.0 } else { 0.3 };
+                ring *= if near(p.0) && near(p.1) { 1.0 } else { 0.0 };
             }
             over(&mut px, shaded(bezel, light), ring);
             // The windows sit inside a dark gap.
             let glass = cover(d + bezel_width + 2.0);
             if let Some(from) = stripe {
-                if (from..from + 8.0).contains(&p.1) {
+                if (from..from + 5.0).contains(&p.1) {
                     let across = ((p.0 + p.1) % 12.0 - 6.0).abs();
                     over(&mut px, shaded(bezel, 0.9), glass * (3.4 - across).clamp(0.0, 1.0));
                 }
@@ -236,20 +238,17 @@ pub fn tile(view: &TileView, fonts: &mut Fonts) -> Picture {
             let upper = glass * cover(top - p.1) * cover(p.1 - lower + if split.is_some() { 1.2 } else { 0.0 });
             let depth = ((p.1 - top) / tall).clamp(0.0, 1.0);
             let dim = if view.pressed { 0.75 } else { 1.0 };
-            over(&mut px, shaded(window, (1.0 - 0.45 * depth) * dim), upper);
-            let edge = cover((p.1 - top - 0.8).abs() - 0.6);
-            over(&mut px, WHITE, upper * edge * if view.pressed { 0.05 } else { 0.22 });
+            over(&mut px, shaded(window, (1.0 - 0.18 * depth) * dim), upper);
             if let Some(split) = split {
                 let legend = glass * cover(split + 1.2 - p.1) * cover(p.1 - bottom);
                 let depth = ((p.1 - split) / (bottom - split)).clamp(0.0, 1.0);
                 let face = mix(mix(back, frame, 0.07), gauge, lamp);
-                over(&mut px, mix(mix(face, WHITE, 0.22 * lamp), mix(face, BLACK, 0.12), depth), legend);
+                over(&mut px, mix(mix(face, WHITE, 0.06 * lamp), mix(face, BLACK, 0.04), depth), legend);
                 // Light spills up from a lit legend.
-                over(&mut px, gauge, upper * (-(split - p.1).max(0.0) / 6.0).exp() * 0.42 * lamp);
+                over(&mut px, gauge, upper * (-(split - p.1).max(0.0) / 6.0).exp() * 0.16 * lamp);
             }
             if let Some(icon) = icon {
                 let d = icon.distance(p, (icon_x, icon_y), size, line);
-                over(&mut px, gauge, (-d.max(0.0) / 3.0).exp() * 0.45 * lamp * upper);
                 over(&mut px, ink, cover(d));
             }
             if let Some(level) = view.gauge {
@@ -262,13 +261,8 @@ pub fn tile(view: &TileView, fonts: &mut Fonts) -> Picture {
                 }
             }
             if look.frame == Frame::Rivets {
-                // Slotted screw heads.
-                let near = |v: f32| if v < 45.0 { 12.5 } else { 77.5 };
-                let (dx, dy) = (p.0 - near(p.0), p.1 - near(p.1));
-                let r = dx.hypot(dy);
-                over(&mut px, mix(bezel, BLACK, 0.55), cover(r - 3.2));
-                over(&mut px, bezel, cover(r - 2.5));
-                over(&mut px, mix(back, BLACK, 0.5), cover((dx + dy).abs() / 1.414 - 0.6) * cover(r - 2.3));
+                let near = |v: f32| if v < 45.0 { 10.5 } else { 79.5 };
+                over(&mut px, bezel, cover((p.0 - near(p.0)).hypot(p.1 - near(p.1)) - 1.6));
             }
             pic.pixels[y * 90 + x] = px.map(|v| v.round() as u8);
         }
@@ -290,52 +284,46 @@ pub fn tile(view: &TileView, fonts: &mut Fonts) -> Picture {
             one_line(&mut pic, detail, ink, font, (61.0, icon_y), 32.0, 25.0);
         }
     }
-    if let (Some(legend), Some(split)) = (&view.legend, split) {
+    if let (Some(legend), Some(split)) = (word, split) {
         let color = mix(mix(back, value, 0.38), ENGRAVED, (lamp * 1.6).min(1.0));
         one_line(&mut pic, legend, color, font, (45.0, (split + bottom) / 2.0 + 0.8 + push), 62.0, 15.0);
     }
     pic
 }
 
-/// One side's dials, 60 wide and 270 tall: a volume ring or a knob, and a name.
+/// One side's dials, 60 wide and 270 tall: a name, and a ring for a volume.
 pub fn strip(view: &StripView, fonts: &mut Fonts) -> Picture {
     let look = view.look;
-    let knob = icons::find("knob");
     let mut pic = Picture::new(60, 270, BLACK);
     for row in 0..3 {
         let Some(name) = &view.labels[row] else { continue };
         let top = row * 90;
+        let Some(value) = &view.values[row] else {
+            let middle = top as i32 + 45;
+            let ink = mix(look.back, look.value, 0.75);
+            label(&mut pic, name, ink, fonts.get(&look), 30, middle - 20..middle + 20, 13.0);
+            continue;
+        };
         let centre = (30.0, top as f32 + 36.0);
         for y in top..top + 90 {
             for x in 0..60 {
                 let p = (x as f32 + 0.5, y as f32 + 0.5);
                 let mut px = [0f32; 3];
-                if row > 0 {
-                    let line = ((p.0 - 30.0).abs() - 20.0).max((p.1 - top as f32).abs() - 0.5);
-                    over(&mut px, mix(look.back, look.frame_color, 0.35), cover(line));
+                let (dx, dy) = (p.0 - centre.0, p.1 - centre.1);
+                let ring = cover((dx.hypot(dy) - 23.0).abs() - 1.6);
+                // The ring runs clockwise from lower left to lower right.
+                let turn = (dy.atan2(dx).to_degrees() - 135.0).rem_euclid(360.0);
+                if turn <= 270.0 {
+                    over(&mut px, mix(look.back, look.frame_color, 0.3), ring);
                 }
-                if view.values[row].is_some() {
-                    let (dx, dy) = (p.0 - centre.0, p.1 - centre.1);
-                    let ring = cover((dx.hypot(dy) - 23.0).abs() - 2.2);
-                    // The ring runs clockwise from lower left to lower right.
-                    let turn = (dy.atan2(dx).to_degrees() - 135.0).rem_euclid(360.0);
-                    if turn <= 270.0 {
-                        over(&mut px, mix(look.back, look.frame_color, 0.3), ring);
-                    }
-                    if view.levels[row].is_some_and(|level| level > 0.0 && turn <= 270.0 * level) {
-                        over(&mut px, look.gauge, ring);
-                    }
-                } else if let Some(knob) = knob {
-                    let ink = mix(look.back, look.frame_color, 0.8);
-                    over(&mut px, ink, cover(knob.distance(p, centre, 34.0, 2.0)));
+                if view.levels[row].is_some_and(|level| level > 0.0 && turn <= 270.0 * level) {
+                    over(&mut px, look.gauge, ring);
                 }
                 pic.pixels[y * 60 + x] = px.map(|v| v.round() as u8);
             }
         }
         let font = fonts.get(&look);
-        if let Some(value) = &view.values[row] {
-            one_line(&mut pic, value, mix(look.value, WHITE, 0.2), font, centre, 34.0, 16.0);
-        }
+        one_line(&mut pic, value, mix(look.value, WHITE, 0.2), font, centre, 34.0, 16.0);
         one_line(&mut pic, name, mix(look.back, look.value, 0.9), font, (30.0, top as f32 + 72.0), 56.0, 13.0);
     }
     pic
@@ -365,10 +353,6 @@ fn outline(frame: Frame) -> Vec<(f32, f32)> {
             (80.0, A),
             (B, A),
             (B, B),
-            (32.0, B),
-            (29.5, B - 2.5),
-            (14.5, B - 2.5),
-            (12.0, B),
             (A, B),
         ],
         Frame::Rounded(r) => {
@@ -448,7 +432,7 @@ fn label(
 ) {
     let width = (centre_x * 2 - 12) as f32;
     let lines: Vec<String> = match text.split_once(' ') {
-        Some((a, b)) if text.len() > 9 => vec![a.to_owned(), b.to_owned()],
+        Some((a, b)) if text.len() > 7 => vec![a.to_owned(), b.to_owned()],
         _ => vec![text.to_owned()],
     };
     let mid = (rows.start + rows.end) / 2;
