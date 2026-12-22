@@ -40,7 +40,7 @@ impl Output for System {
 
     fn app_volume(&mut self, app: &str, step: i32) {
         // Per-app volume needs the Windows audio session API; not built yet.
-        println!("{app} volume {step:+}: not supported yet");
+        let _ = (app, step);
     }
 
     fn pause(&mut self, time: Duration) {

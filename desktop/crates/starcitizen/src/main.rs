@@ -9,7 +9,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
 
 const USAGE: &str = "\
-rstream-starcitizen run [--layout FILE] [--feed FILE]   drive the deck
+rstream-starcitizen run [--for SECONDS] [--events] [--layout FILE] [--feed FILE]
+                                                        drive the deck; --events logs every press
 rstream-starcitizen check [--layout FILE]               load a layout and report mistakes
 rstream-starcitizen preview PNG [--page NAME] [--layout FILE]   draw every ship look; no deck needed
 
@@ -26,7 +27,11 @@ fn main() -> Result<(), Box<dyn Error>> {
         None => Layout::parse(include_str!("../layouts/tim.json"))?,
     };
     match args.first().map(String::as_str) {
-        Some("run") => run(layout, option("--feed").map(PathBuf::from).or_else(default_feed)),
+        Some("run") => {
+            let stop = option("--for").map(|s| s.parse().map(Duration::from_secs)).transpose()?;
+            let options = RunOptions { stop: stop.map(|d| Instant::now() + d), events: args.iter().any(|a| a == "--events") };
+            run(layout, option("--feed").map(PathBuf::from).or_else(default_feed), options)
+        }
         Some("check") => {
             println!("layout is fine: {} pages", layout.pages.len());
             Ok(())
@@ -42,24 +47,45 @@ fn default_feed() -> Option<PathBuf> {
     Some(PathBuf::from(home).join("Tools/Watcher/telemetry/live.json"))
 }
 
-fn run(layout: Layout, feed: Option<PathBuf>) -> Result<(), Box<dyn Error>> {
+#[derive(Clone, Copy)]
+struct RunOptions {
+    /// Stop cleanly at this time, for tests.
+    stop: Option<Instant>,
+    events: bool,
+}
+
+/// Prints a line and flushes it, so a log survives the program being killed.
+macro_rules! say {
+    ($($t:tt)*) => {{
+        use std::io::Write;
+        let mut out = std::io::stdout();
+        let _ = writeln!(out, $($t)*);
+        let _ = out.flush();
+    }};
+}
+
+fn run(layout: Layout, feed: Option<PathBuf>, options: RunOptions) -> Result<(), Box<dyn Error>> {
     match &feed {
-        Some(f) => println!("reading ship state from {}", f.display()),
-        None => println!("no feed file; keys will count presses"),
+        Some(f) => say!("reading ship state from {}", f.display()),
+        None => say!("no feed file; keys will count presses"),
     }
     let mut engine = Engine::new(layout);
-    loop {
+    let done = || options.stop.is_some_and(|t| Instant::now() >= t);
+    while !done() {
         match Deck::connect() {
             Ok(deck) => {
-                println!("deck connected");
-                if let Err(e) = drive(deck, &mut engine, feed.as_deref()) {
-                    println!("deck lost: {e}");
+                say!("deck connected");
+                match drive(deck, &mut engine, feed.as_deref(), options) {
+                    Ok(()) => break,
+                    Err(e) => say!("deck lost: {e}"),
                 }
             }
-            Err(e) => println!("{e}; is other deck software still running? trying again"),
+            Err(e) => say!("{e}; is other deck software still running? trying again"),
         }
         std::thread::sleep(Duration::from_secs(2));
     }
+    say!("stopped");
+    Ok(())
 }
 
 #[derive(Default, PartialEq)]
@@ -73,6 +99,7 @@ fn drive<P: std::io::Read + std::io::Write>(
     mut deck: Deck<P>,
     engine: &mut Engine,
     feed: Option<&std::path::Path>,
+    options: RunOptions,
 ) -> std::io::Result<()> {
     deck.send(&Command::Brightness(8))?;
     let mut fonts = Fonts::default();
@@ -82,7 +109,13 @@ fn drive<P: std::io::Read + std::io::Write>(
     let mut next_read = Instant::now();
     let started = Instant::now();
     loop {
+        if options.stop.is_some_and(|t| Instant::now() >= t) {
+            return Ok(());
+        }
         for event in deck.poll()? {
+            if options.events {
+                say!("{:6.1}s {event:?} on page {}", started.elapsed().as_secs_f32(), engine.page());
+            }
             engine.handle(&event, &mut System);
         }
         if let (Some(path), true) = (feed, Instant::now() >= next_read) {

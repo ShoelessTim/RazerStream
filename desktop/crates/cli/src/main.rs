@@ -5,10 +5,11 @@ use deck::{Command, Deck, TILE_COLUMNS, TILE_COUNT, TILE_SIZE};
 use games::{elite, Page};
 use std::error::Error;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::io::Write;
+use std::time::{Duration, Instant};
 
 const USAGE: &str = "\
-rstream-desktop monitor                 print every press, turn and touch
+rstream-desktop monitor [seconds]       print every press, turn and touch; stop after seconds
 rstream-desktop elite [folder]          show Elite Dangerous on the deck
 rstream-desktop preview <png> [folder]  draw the Elite page to a picture; no deck needed";
 
@@ -16,7 +17,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args[..] {
-        ["monitor"] => monitor(),
+        ["monitor"] => monitor(None),
+        ["monitor", seconds] => monitor(Some(Duration::from_secs(seconds.parse()?))),
         ["elite"] => show_elite(&default_folder()?),
         ["elite", folder] => show_elite(Path::new(folder)),
         ["preview", png] => preview(png, &default_folder()?),
@@ -29,18 +31,29 @@ fn default_folder() -> Result<PathBuf, &'static str> {
     elite::default_folder().ok_or("cannot find your home folder; pass the Elite folder instead")
 }
 
-fn monitor() -> Result<(), Box<dyn Error>> {
+/// Every line is flushed at once, so a log survives the program being killed.
+fn monitor(time: Option<Duration>) -> Result<(), Box<dyn Error>> {
     let mut deck = Deck::connect()?;
     deck.send(&Command::Version)?;
-    println!("connected; Ctrl+C to stop");
-    loop {
+    let started = Instant::now();
+    let mut out = std::io::stdout();
+    match time {
+        Some(t) => writeln!(out, "connected; stopping after {} s", t.as_secs())?,
+        None => writeln!(out, "connected; Ctrl+C to stop")?,
+    }
+    out.flush()?;
+    while time.is_none_or(|t| started.elapsed() < t) {
         for event in deck.poll()? {
+            let at = started.elapsed().as_secs_f32();
             match event.tile() {
-                Some(tile) => println!("{event:?} on tile {}", tile + 1),
-                None => println!("{event:?}"),
+                Some(tile) => writeln!(out, "{at:6.1}s {event:?} on tile {}", tile + 1)?,
+                None => writeln!(out, "{at:6.1}s {event:?}")?,
             }
+            out.flush()?;
         }
     }
+    writeln!(out, "stopped")?;
+    Ok(())
 }
 
 /// Runs until stopped, reconnecting whenever the deck is unplugged.
