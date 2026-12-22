@@ -383,9 +383,12 @@ mod tests {
         assert_eq!(e.page(), "Cargo");
         e.handle(&Event::Knob { id: 1, delta: -2 }, &mut n);
         assert_eq!(n.0, ["4Av", "4A^", "4Av", "4A^"]); // tractor reach in, twice
-        e.handle(&Event::Button { id: 13, pressed: true }, &mut n); // Escape, held
-        e.handle(&Event::Button { id: 13, pressed: false }, &mut n);
-        assert_eq!(&n.0[4..], ["01v", "01^"]);
+        e.handle(&Event::Button { id: 14, pressed: true }, &mut n); // screenshot, held
+        e.handle(&Event::Button { id: 14, pressed: false }, &mut n);
+        assert_eq!(&n.0[4..], ["37v", "37^"]);
+        // The seventh button is empty and sends nothing.
+        e.handle(&Event::Button { id: 13, pressed: true }, &mut n);
+        assert_eq!(n.0.len(), 6);
     }
 
     #[test]
@@ -435,6 +438,9 @@ mod tests {
         assert_eq!(e.page(), "Flight");
         e.set_ship(ship(r#"{"t":1000000,"vehicle.state.class_name":"MISC_Prospector","actor.state.operator_mode":7}"#), now);
         assert_eq!(e.page(), "Mining");
+        // Back to plain flying returns to Flight with no press.
+        e.set_ship(ship(r#"{"t":1000000,"vehicle.state.class_name":"MISC_Prospector","actor.state.operator_mode":2}"#), now);
+        assert_eq!(e.page(), "Flight");
         assert!(n.0.is_empty());
     }
 
