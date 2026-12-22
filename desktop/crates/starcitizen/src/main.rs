@@ -144,6 +144,7 @@ fn drive<P: std::io::Read + std::io::Write>(
             engine.set_ship(feed::read(path, SystemTime::now()), Instant::now());
             next_read = Instant::now() + FEED_EVERY;
         }
+        engine.animate(started.elapsed());
         let now = Shown {
             tiles: (0..TILE_COUNT).map(|i| engine.tile(i)).collect(),
             strips: vec![engine.strip(false), engine.strip(true)],
@@ -212,6 +213,7 @@ fn preview(layout: Layout, png: &str, page: Option<String>) -> Result<(), Box<dy
                 (_, State::Off) if i % 3 != 0 => State::On,
                 (_, s) => s,
             };
+            view.lamp = if matches!(view.state, State::On | State::Warning) { draw::LAMP_FULL } else { 0 };
             screen.paste(&draw::tile(&view, &mut fonts), 60 + i % 4 * 90, i / 4 * 90);
         }
         for (side, x) in [(false, 0), (true, 420)] {

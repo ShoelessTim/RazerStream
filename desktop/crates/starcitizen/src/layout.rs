@@ -34,8 +34,20 @@ pub struct Key {
     pub group: Option<String>,
     /// A live bar along the bottom of the key.
     pub gauge: Option<Gauge>,
-    /// A live number under the key's name.
+    /// A live number beside the key's icon.
     pub count: Option<Count>,
+    /// A picture from icons.txt.
+    pub icon: Option<String>,
+    /// The word in the lower window, lit while the key is on.
+    pub legend: Option<String>,
+    /// Another word for while it is off, such as CLOSED for OPEN.
+    pub legend_off: Option<String>,
+    /// The light breathes while on, as a reminder.
+    #[serde(default)]
+    pub pulse: bool,
+    /// The legend lights red.
+    #[serde(default)]
+    pub danger: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -109,6 +121,11 @@ impl Layout {
             serde_json::from_value::<Mode>(serde_json::Value::String(mode.clone()))
                 .map_err(|_| format!("follow: no game mode called {mode:?}"))?;
             page(p)?;
+        }
+        for key in self.pages.values().flat_map(|p| p.keys.iter().flatten()) {
+            if let Some(icon) = key.icon.as_ref().filter(|i| crate::icons::find(i).is_none()) {
+                return Err(format!("{}: no icon called {icon:?}", key.label));
+            }
         }
         let mut acts: Vec<&Act> = vec![];
         for b in self.buttons.iter().flatten() {
@@ -186,6 +203,7 @@ mod tests {
         let good = include_str!("../layouts/tim.json");
         assert!(Layout::parse(&good.replace("\"keys\": \"N\"", "\"keys\": \"Nope\"")).is_err());
         assert!(Layout::parse(&good.replace("\"page\": \"Cargo\"", "\"page\": \"Cargoo\"")).is_err());
+        assert!(Layout::parse(&good.replace("\"icon\": \"gear\"", "\"icon\": \"geer\"")).is_err());
         // A press cannot both switch the dial and do something else.
         let both = good.replace("\"other\":", "\"press\": { \"do\": \"tap\", \"keys\": \"N\" }, \"other\":");
         assert_ne!(both, good);

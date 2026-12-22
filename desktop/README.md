@@ -44,14 +44,17 @@ cargo run -p starcitizen -- volume                # list each app's volume (Wind
 ```
 
 Close the Logitech software first: only one program can hold the deck. Not
-built yet: key icons, a target-info key (the game's feed does not report
-targets).
+built yet: a target-info key (the game's feed does not report targets).
 
 The right dials set the volume of the PC, the game and Discord. Give a right
 dial an `other` job in the layout and pressing it switches between the two; the
 last one switches to Apple Music. An app can be turned down once it has made a
 sound; until then its reading is two dashes. `rstream-starcitizen volume` lists
 the names to use.
+
+Keys are drawn as aircraft push switches in each maker's shape. `icon` picks a
+picture from `src/icons.txt`, `legend` is the word that lights in the lower
+window, `pulse` makes it breathe while on and `danger` lights it red.
 
 A button set to `next_look` tries on each maker's look in turn, naming it at the
 top right, then goes back to following your ship. In the default layout that is

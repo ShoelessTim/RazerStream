@@ -1,12 +1,13 @@
 //! Turns deck input into key presses and decides what each key shows. It is
 //! one way: game state only ever changes how keys look, never what is sent.
 
+use crate::draw::LAMP_FULL;
 use crate::feed::{Mode, Ship};
 use crate::keys::{Code, Stroke};
 use crate::layout::{hex, Act, Key, Layout};
 use crate::looks::{self, Look, MAKERS};
 use crate::volume::Mix;
-use deck::Event;
+use deck::{Event, TILE_COUNT};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -40,8 +41,16 @@ pub struct TileView {
     pub look: Look,
     /// 0 to 1, drawn as a bar.
     pub gauge: Option<f32>,
-    /// A short line under the name.
+    /// A number beside the icon, or a note.
     pub detail: Option<String>,
+    pub icon: Option<String>,
+    /// The word in the lower window.
+    pub legend: Option<String>,
+    /// How brightly the key is lit, 0 to draw::LAMP_FULL.
+    pub lamp: u8,
+    /// A finger is on it.
+    pub pressed: bool,
+    pub danger: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -49,6 +58,8 @@ pub struct StripView {
     pub labels: [Option<String>; 3],
     /// A volume dial's reading, under its label.
     pub values: [Option<String>; 3],
+    /// The same from 0 to 1, for the ring.
+    pub levels: [Option<f32>; 3],
     pub look: Look,
 }
 
@@ -74,6 +85,12 @@ pub struct Engine {
     /// neutral. None follows the ship.
     trying: Option<usize>,
     mix: Mix,
+    /// Each key's brightness now, and the page they belong to.
+    lamps: [u8; TILE_COUNT],
+    lamps_page: String,
+    /// The latest touch and its key. One is enough to show, and a lost
+    /// release cannot leave a key stuck for long.
+    touched: Option<(u8, usize)>,
 }
 
 impl Engine {
@@ -91,6 +108,9 @@ impl Engine {
             switched: [false; 3],
             trying: None,
             mix: Mix::default(),
+            lamps: [0; TILE_COUNT],
+            lamps_page: String::new(),
+            touched: None,
         }
     }
 
@@ -142,10 +162,16 @@ impl Engine {
         match *event {
             Event::TouchStart { touch, .. } => {
                 if let Some(tile) = event.tile() {
+                    self.touched = Some((touch, tile));
                     self.press_key(tile, Holder::Touch(touch), out);
                 }
             }
-            Event::TouchEnd { touch, .. } => self.release(Holder::Touch(touch), out),
+            Event::TouchEnd { touch, .. } => {
+                if self.touched.is_some_and(|(t, _)| t == touch) {
+                    self.touched = None;
+                }
+                self.release(Holder::Touch(touch), out);
+            }
             Event::Button { id, pressed } => {
                 if !pressed {
                     return self.release(Holder::Control(id), out);
@@ -204,16 +230,17 @@ impl Engine {
     }
 
     /// The volume a dial turns, if it turns one.
-    fn reading(&self, dial: &crate::layout::Dial) -> Option<String> {
+    fn reading(&self, dial: &crate::layout::Dial) -> Option<(String, Option<f32>)> {
         let percent = |v: f32| format!("{:.0}%", v * 100.0);
         match dial.right.as_ref()? {
             Act::AppVolume { app, .. } => {
                 let found = self.mix.apps.iter().find(|s| s.app.eq_ignore_ascii_case(app));
                 // An app has no volume until it makes a sound.
-                Some(found.map_or("--".to_owned(), |s| percent(s.volume)))
+                Some(found.map_or(("--".to_owned(), None), |s| (percent(s.volume), Some(s.volume))))
             }
             Act::Tap { keys } if keys == "VolumeUp" => {
-                self.mix.master.map(|(v, muted)| if muted { "Muted".to_owned() } else { percent(v) })
+                let (v, muted) = self.mix.master?;
+                Some(if muted { ("Muted".to_owned(), None) } else { (percent(v), Some(v)) })
             }
             _ => None,
         }
@@ -304,6 +331,35 @@ impl Engine {
         }
     }
 
+    /// Moves the lights on: they warm up and fade like lamps, a reminder
+    /// breathes, and a warning flashes. `time` only has to keep counting.
+    pub fn animate(&mut self, time: Duration) {
+        // A page just turned to starts with its lights already settled.
+        let settled = self.lamps_page != self.page;
+        for i in 0..TILE_COUNT {
+            let state = self.tile(i).map(|t| t.state);
+            let pulse = self.layout.pages[&self.page].keys[i].as_ref().is_some_and(|k| k.pulse);
+            let was = self.lamps[i];
+            self.lamps[i] = match state {
+                Some(State::Warning) if time.as_millis() / 400 % 2 == 0 => LAMP_FULL,
+                Some(State::Warning) => 2,
+                Some(State::On) if settled || was >= LAMP_FULL / 2 => {
+                    if pulse {
+                        breath(time)
+                    } else {
+                        LAMP_FULL
+                    }
+                }
+                Some(State::On) => was + LAMP_FULL / 2,
+                _ if settled => 0,
+                _ => was.saturating_sub(LAMP_FULL / 2),
+            };
+        }
+        if settled {
+            self.lamps_page = self.page.clone();
+        }
+    }
+
     pub fn tile(&self, index: usize) -> Option<TileView> {
         let key = self.layout.pages[&self.page].keys[index].as_ref()?;
         let warning = key.shows.filter(|s| Ship::is_warning(*s));
@@ -328,7 +384,15 @@ impl Engine {
             _ => None,
         };
         let gauge = key.gauge.and_then(|g| ship?.gauge(g));
-        Some(TileView { label: key.label.clone(), state, look: self.shown_look(), gauge, detail })
+        let icon = key.icon.clone();
+        let legend = match state {
+            State::On => key.legend.clone(),
+            _ => key.legend_off.clone().or_else(|| key.legend.clone()),
+        };
+        let lamp = self.lamps[index];
+        let pressed = self.touched.is_some_and(|(_, tile)| tile == index);
+        let danger = key.danger;
+        Some(TileView { label: key.label.clone(), state, look: self.shown_look(), gauge, detail, icon, legend, lamp, pressed, danger })
     }
 
     pub fn strip(&self, right: bool) -> StripView {
@@ -336,12 +400,14 @@ impl Engine {
         let look = self.shown_look();
         let dials = [0, 1, 2].map(|i| if right { self.right_dial(i) } else { page[i].as_ref() });
         let mut labels = dials.map(|d| d.map(|d| d.label.clone()));
-        let values = dials.map(|d| d.and_then(|d| self.reading(d)));
+        let readings = dials.map(|d| d.and_then(|d| self.reading(d)));
+        let levels = [0, 1, 2].map(|i| readings[i].as_ref().and_then(|r| r.1));
+        let values = readings.map(|r| r.map(|r| r.0));
         // The top right label names a look being tried on.
         if right && self.trying.is_some() {
             labels[0] = Some(look.name.to_owned());
         }
-        StripView { labels, values, look }
+        StripView { labels, values, levels, look }
     }
 
     /// Lights for physical buttons 2 to 8; the first is the deck's own.
@@ -364,6 +430,12 @@ impl Engine {
             })
             .collect()
     }
+}
+
+/// One slow breath every second and a half, from full to half brightness.
+fn breath(time: Duration) -> u8 {
+    let turn = (time.as_millis() % 1500) as f32 / 1500.0 * std::f32::consts::TAU;
+    ((0.75 + 0.25 * turn.cos()) * f32::from(LAMP_FULL)).round() as u8
 }
 
 fn parse(keys: &str) -> Stroke {
@@ -481,6 +553,32 @@ mod tests {
         press(&mut e, &mut n);
         e.handle(&Event::Knob { id: 6, delta: 1 }, &mut n);
         assert_eq!(n.0, ["AMPLibraryAgent.exe 2", "Discord.exe 2"]);
+    }
+
+    #[test]
+    fn keys_push_in_warm_up_and_breathe() {
+        let (mut e, mut n) = (engine(), Notebook::default());
+        let ms = Duration::from_millis;
+        e.animate(ms(0));
+        e.handle(&touch(0, true), &mut n);
+        let lamp = |e: &Engine, i: usize| e.tile(i).unwrap().lamp;
+        assert!(e.tile(0).unwrap().pressed && !e.tile(1).unwrap().pressed);
+        assert_eq!(lamp(&e, 0), 0);
+        e.animate(ms(100));
+        assert_eq!(lamp(&e, 0), 4);
+        e.animate(ms(200));
+        assert_eq!(lamp(&e, 0), LAMP_FULL);
+        e.handle(&touch(0, false), &mut n);
+        assert!(!e.tile(0).unwrap().pressed);
+        // A new page shows its lights at once; open doors then breathe.
+        e.handle(&Event::Button { id: 9, pressed: true }, &mut n);
+        assert_eq!(e.tile(0).unwrap().legend.as_deref(), Some("CLOSED"));
+        e.handle(&touch(0, true), &mut n);
+        assert_eq!(e.tile(0).unwrap().legend.as_deref(), Some("OPEN"));
+        e.animate(ms(0));
+        assert_eq!(lamp(&e, 0), LAMP_FULL);
+        e.animate(ms(750));
+        assert_eq!(lamp(&e, 0), 4);
     }
 
     #[test]

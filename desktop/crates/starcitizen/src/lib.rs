@@ -6,6 +6,7 @@
 pub mod draw;
 pub mod engine;
 pub mod feed;
+pub mod icons;
 pub mod keys;
 pub mod layout;
 pub mod looks;
