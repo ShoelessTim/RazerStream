@@ -37,6 +37,13 @@ moves it to On Foot. Nothing else moves it, and each move happens once, so a
 page picked with a round button stays. It only changes the screen. It never talks to the game and never presses anything on
 its own. Keys marked `unset` in the layout show dimmed until a key is chosen.
 
+Layouts can carry pictures (`icon`, and `icon_on` while lit) and a `pulse`
+colour. The app reads `layout.json` from a "RazerStream Deck" folder on the
+Desktop first, then from its own folder, and reloads it the moment it is
+saved. The Mac app's Game Deck editor (Device menu, Shift-Command-G) opens and
+saves that folder, so a layout built on a Mac reaches the PC through any
+folder sync.
+
 ```sh
 cargo run -p starcitizen -- check                 # load the layout, report mistakes
 cargo run -p starcitizen -- preview looks.png     # every ship look; no deck needed
