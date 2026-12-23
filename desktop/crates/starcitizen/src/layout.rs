@@ -16,6 +16,9 @@ pub struct Layout {
     /// on "seated" (sitting at a ship's controls) and "on_foot" (leaving them).
     #[serde(default)]
     pub follow: BTreeMap<String, String>,
+    /// The folder the layout was read from, for icons.
+    #[serde(skip)]
+    pub base: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -37,6 +40,19 @@ pub struct Key {
     pub gauge: Option<Gauge>,
     /// A live number under the key's name.
     pub count: Option<Count>,
+    /// A PNG drawn on the key, relative to the layout file. With an empty
+    /// label it fills the key.
+    pub icon: Option<String>,
+    /// The key glows in and out in this colour while it is lit, or while
+    /// `when` is true in the game.
+    pub pulse: Option<Pulse>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Pulse {
+    /// Hex RGB.
+    pub color: String,
+    pub when: Option<Signal>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -135,6 +151,11 @@ impl Layout {
                 acts.push(a);
             }
             acts.extend(p.keys.iter().flatten().map(|k| &k.act));
+            for k in p.keys.iter().flatten() {
+                if let Some(pulse) = &k.pulse {
+                    hex(&pulse.color).ok_or(format!("{}: bad pulse colour {:?}", k.label, pulse.color))?;
+                }
+            }
         }
         for a in acts {
             for s in a.strokes() {

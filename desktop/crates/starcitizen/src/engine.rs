@@ -44,6 +44,11 @@ pub struct TileView {
     pub gauge: Option<f32>,
     /// A short line under the name.
     pub detail: Option<String>,
+    /// A picture file for the key.
+    pub icon: Option<std::path::PathBuf>,
+    /// Glowing in this colour; `glow` is how far into the glow, 0 to 255.
+    pub pulse: Option<[u8; 3]>,
+    pub glow: u8,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -296,7 +301,17 @@ impl Engine {
             _ => None,
         };
         let gauge = key.gauge.and_then(|g| ship?.gauge(g));
-        Some(TileView { label: key.label.clone(), state, look: self.look, gauge, detail })
+        let icon = key.icon.as_ref().map(|i| match &self.layout.base {
+            Some(base) => base.join(i),
+            None => i.into(),
+        });
+        let pulsing = key.pulse.as_ref().filter(|p| match (p.when, ship) {
+            (Some(s), Some(ship)) => ship.shows(s),
+            (Some(_), None) => false,
+            (None, _) => state == State::On,
+        });
+        let pulse = pulsing.and_then(|p| hex(&p.color));
+        Some(TileView { label: key.label.clone(), state, look: self.look, gauge, detail, icon, pulse, glow: 0 })
     }
 
     pub fn strip(&self, right: bool) -> StripView {
@@ -525,5 +540,22 @@ mod tests {
         e.handle(&Event::Button { id: 9, pressed: true }, &mut n);
         e.handle(&touch(0, true), &mut n);
         assert_eq!(n.0, ["38v", "16v", "16^", "38^"]); // open, so LAlt+U
+    }
+
+    #[test]
+    fn pulse_follows_the_game_or_the_light() {
+        let text = include_str!("../layouts/tim.json").replace(
+            r#"{ "label": "Doors", "do": "either", "off": "LAlt+O", "on": "LAlt+U", "shows": "doors_open" }"#,
+            r#"{ "label": "Doors", "do": "either", "off": "LAlt+O", "on": "LAlt+U", "shows": "doors_open", "icon": "doors.png", "pulse": { "color": "E8B000", "when": "doors_open" } }"#,
+        );
+        let mut layout = Layout::parse(&text).unwrap();
+        layout.base = Some("icons".into());
+        let mut e = Engine::new(layout);
+        e.show_page("Cargo").unwrap();
+        assert_eq!(e.tile(0).unwrap().pulse, None);
+        assert_eq!(e.tile(0).unwrap().icon, Some(std::path::Path::new("icons").join("doors.png")));
+        e.set_ship(ship(r#"{"t":1000000,"vehicle.state.class_name":"ARGO_RAFT","vehicle.state.doors.open_state":1}"#), Instant::now());
+        e.show_page("Cargo").unwrap();
+        assert_eq!(e.tile(0).unwrap().pulse, Some([0xE8, 0xB0, 0]));
     }
 }

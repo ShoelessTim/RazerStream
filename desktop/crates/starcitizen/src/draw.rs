@@ -92,13 +92,79 @@ fn mix(a: [u8; 3], b: [u8; 3], amount: f32) -> [u8; 3] {
 const RED: [u8; 3] = [214, 28, 28];
 const WHITE: [u8; 3] = [255, 255, 255];
 
-/// Loads each look's typeface once; a missing one falls back to a built-in font.
+/// Loads each look's typeface and each key's icon once; a missing font falls
+/// back to a built-in one, and a missing icon to the label alone.
 #[derive(Default)]
-pub struct Fonts(HashMap<&'static str, Option<fontdue::Font>>);
+pub struct Fonts {
+    fonts: HashMap<&'static str, Option<fontdue::Font>>,
+    icons: HashMap<std::path::PathBuf, Option<Icon>>,
+}
 
 impl Fonts {
     fn get(&mut self, look: &Look) -> Option<&fontdue::Font> {
-        self.0.entry(look.name).or_insert_with(|| look.fonts.iter().find_map(|f| load_font(f))).as_ref()
+        self.fonts.entry(look.name).or_insert_with(|| look.fonts.iter().find_map(|f| load_font(f))).as_ref()
+    }
+
+    fn icon(&mut self, path: &std::path::Path) -> Option<Icon> {
+        self.icons.entry(path.to_owned()).or_insert_with(|| Icon::load(path)).clone()
+    }
+}
+
+/// A picture with see-through parts, from a PNG.
+#[derive(Clone)]
+struct Icon {
+    width: usize,
+    height: usize,
+    rgba: Vec<[u8; 4]>,
+}
+
+impl Icon {
+    fn load(path: &std::path::Path) -> Option<Icon> {
+        let mut decoder = png::Decoder::new(std::fs::File::open(path).ok()?);
+        decoder.set_transformations(png::Transformations::normalize_to_color8());
+        let mut reader = decoder.read_info().ok()?;
+        let mut buf = vec![0; reader.output_buffer_size()];
+        let info = reader.next_frame(&mut buf).ok()?;
+        let bytes = &buf[..info.buffer_size()];
+        let rgba = match info.color_type {
+            png::ColorType::Rgba => bytes.chunks_exact(4).map(|p| [p[0], p[1], p[2], p[3]]).collect(),
+            png::ColorType::Rgb => bytes.chunks_exact(3).map(|p| [p[0], p[1], p[2], 255]).collect(),
+            png::ColorType::GrayscaleAlpha => bytes.chunks_exact(2).map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+            png::ColorType::Grayscale => bytes.iter().map(|&g| [g, g, g, 255]).collect(),
+            png::ColorType::Indexed => return None,
+        };
+        Some(Icon { width: info.width as usize, height: info.height as usize, rgba })
+    }
+
+    /// Draws the icon fitted inside a `size` square centred on (cx, top + size / 2),
+    /// averaging the source pixels under each target pixel.
+    fn draw(&self, pic: &mut Picture, cx: usize, top: usize, size: usize) {
+        let scale = (size as f32 / self.width.max(self.height) as f32).min(4.0);
+        let (w, h) = ((self.width as f32 * scale).round() as usize, (self.height as f32 * scale).round() as usize);
+        let (x0, y0) = (cx.saturating_sub(w / 2), top + (size - h) / 2);
+        for ty in 0..h {
+            for tx in 0..w {
+                let (sx0, sy0) = ((tx as f32 / scale) as usize, (ty as f32 / scale) as usize);
+                let (sx1, sy1) = ((((tx + 1) as f32 / scale) as usize).max(sx0 + 1), (((ty + 1) as f32 / scale) as usize).max(sy0 + 1));
+                let (mut sum, mut n) = ([0f32; 4], 0f32);
+                for sy in sy0..sy1.min(self.height) {
+                    for sx in sx0..sx1.min(self.width) {
+                        let p = self.rgba[sy * self.width + sx];
+                        let a = f32::from(p[3]) / 255.0;
+                        for i in 0..3 {
+                            sum[i] += f32::from(p[i]) * a;
+                        }
+                        sum[3] += a;
+                        n += 1.0;
+                    }
+                }
+                if n == 0.0 || sum[3] == 0.0 {
+                    continue;
+                }
+                let color = [sum[0] / sum[3], sum[1] / sum[3], sum[2] / sum[3]].map(|v| v.round() as u8);
+                pic.blend((x0 + tx) as i32, (y0 + ty) as i32, color, sum[3] / n);
+            }
+        }
     }
 }
 
@@ -125,8 +191,25 @@ pub fn tile(view: &TileView, fonts: &mut Fonts) -> Picture {
         State::Off => (look.back, mix(look.back, look.frame_color, 0.28), mix(look.back, look.value, 0.5)),
         State::Unset => (look.back, mix(look.back, look.frame_color, 0.18), mix(look.back, look.value, 0.38)),
     };
+    // A pulsing key breathes between a faint and a strong wash of its colour.
+    let (back, frame) = match view.pulse {
+        Some(color) => {
+            let g = f32::from(view.glow) / 255.0;
+            (mix(look.back, color, 0.12 + 0.5 * g), mix(frame, color, 0.6 + 0.4 * g))
+        }
+        None => (back, frame),
+    };
     let mut pic = Picture::new(90, 90, [0; 3]);
     frame_shape(&mut pic, look.frame, back, frame);
+    if let Some(icon) = view.icon.as_deref().and_then(|p| fonts.icon(p)) {
+        if view.label.is_empty() {
+            icon.draw(&mut pic, 45, 9, 72);
+        } else {
+            icon.draw(&mut pic, 45, 10, 48);
+            label(&mut pic, &view.label, text, fonts.get(&look), 45, 60..84, 13.0);
+        }
+        return pic;
+    }
     let extra = view.gauge.is_some() || view.detail.is_some();
     let lit_bar = matches!(view.state, State::On) && !matches!(look.frame, Frame::StripeBottom) && !extra;
     if lit_bar {
@@ -320,4 +403,40 @@ fn label(
 pub fn caption(pic: &mut Picture, text: &str, x: usize, y: usize) {
     let style = MonoTextStyle::new(&ascii::FONT_7X13, Rgb888::new(200, 200, 200));
     let Ok(_) = Text::new(text, Point::new(x as i32, y as i32 + 10), style).draw(pic);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::looks::NEUTRAL;
+
+    fn view(label: &str, icon: Option<std::path::PathBuf>, pulse: Option<[u8; 3]>, glow: u8) -> TileView {
+        TileView { label: label.into(), state: State::Plain, look: NEUTRAL, gauge: None, detail: None, icon, pulse, glow }
+    }
+
+    #[test]
+    fn icons_fill_a_key_without_a_label() {
+        let path = std::env::temp_dir().join("sc-draw-icon.png");
+        let mut pic = Picture::new(4, 4, [10, 200, 30]);
+        pic.blend(0, 0, [10, 200, 30], 1.0);
+        pic.save_png(path.to_str().unwrap()).unwrap();
+        let drawn = tile(&view("", Some(path.clone()), None, 0), &mut Fonts::default());
+        assert_eq!(drawn.pixels[45 * 90 + 45], [10, 200, 30]);
+        // With a label the icon sits higher and smaller, so the middle bottom is free.
+        let drawn = tile(&view("Discord", Some(path), None, 0), &mut Fonts::default());
+        assert_eq!(drawn.pixels[30 * 90 + 45], [10, 200, 30]);
+        // A missing file falls back to the plain label.
+        let missing = tile(&view("", Some("nope.png".into()), None, 0), &mut Fonts::default());
+        assert_ne!(missing.pixels[45 * 90 + 45], [10, 200, 30]);
+    }
+
+    #[test]
+    fn pulsing_keys_get_redder_as_they_glow() {
+        let red = [214, 28, 28];
+        let dim = tile(&view("Helmet", None, Some(red), 0), &mut Fonts::default());
+        let bright = tile(&view("Helmet", None, Some(red), 255), &mut Fonts::default());
+        let plain = tile(&view("Helmet", None, None, 0), &mut Fonts::default());
+        let at = |p: &Picture| p.pixels[12 * 90 + 12][0];
+        assert!(at(&plain) < at(&dim) && at(&dim) < at(&bright));
+    }
 }

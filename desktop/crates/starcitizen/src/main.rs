@@ -22,8 +22,15 @@ const FEED_EVERY: Duration = Duration::from_millis(250);
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let option = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
-    let layout = match option("--layout") {
-        Some(path) => Layout::parse(&std::fs::read_to_string(&path)?)?,
+    // A layout named on the command line, else layout.json in the app's own
+    // folder, else the one built in.
+    let file = option("--layout").map(PathBuf::from).or_else(|| default_layout().filter(|p| p.exists()));
+    let layout = match &file {
+        Some(path) => {
+            let mut l = Layout::parse(&std::fs::read_to_string(path)?).map_err(|e| format!("{}: {e}", path.display()))?;
+            l.base = path.parent().map(PathBuf::from);
+            l
+        }
         None => Layout::parse(include_str!("../layouts/tim.json"))?,
     };
     match args.first().map(String::as_str) {
@@ -39,6 +46,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some("preview") => preview(layout, args.get(1).ok_or(USAGE)?, option("--page")),
         _ => Err(USAGE.into()),
     }
+}
+
+/// layout.json beside the app's icons: %LOCALAPPDATA%\RazerStream on Windows,
+/// ~/Library/Application Support/RazerStream on a Mac.
+fn default_layout() -> Option<PathBuf> {
+    let dir = match std::env::var_os("LOCALAPPDATA") {
+        Some(local) => PathBuf::from(local).join("RazerStream"),
+        None => PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support/RazerStream"),
+    };
+    Some(dir.join("layout.json"))
 }
 
 /// Where Tim's telemetry feed writes on his PC.
@@ -122,8 +139,14 @@ fn drive<P: std::io::Read + std::io::Write>(
             engine.set_seen(feed::look(path, SystemTime::now()), Instant::now());
             next_read = Instant::now() + FEED_EVERY;
         }
+        // Pulsing keys breathe once every 1.2 s, in 8 steps each way.
+        let phase = started.elapsed().as_millis() % 1200;
+        let step = (if phase < 600 { phase } else { 1200 - phase }) * 8 / 600;
+        let glow = (step * 255 / 8) as u8;
         let now = Shown {
-            tiles: (0..TILE_COUNT).map(|i| engine.tile(i)).collect(),
+            tiles: (0..TILE_COUNT)
+                .map(|i| engine.tile(i).map(|t| TileView { glow: if t.pulse.is_some() { glow } else { 0 }, ..t }))
+                .collect(),
             strips: vec![engine.strip(false), engine.strip(true)],
             lights: engine.button_lights(started.elapsed().as_millis() / 400 % 2 == 0),
         };
