@@ -1,14 +1,14 @@
 {
   "about": "Tim's Star Citizen deck, copied from his Loupedeck profile on 2026-12-21. Targeting keys Insert, Delete, Minus, Equals, Period, 8 and Semicolon are spare keys added to his game binds for shields, guns mode and fewer missiles. Keys run left to right, four per row. Key names are those in keys.rs.",
   "start": "Flight",
-  "follow": { "guns": "Targeting", "missiles": "Targeting", "mining": "Mining", "scanning": "Mining" },
+  "follow": { "seated": "Flight", "on_foot": "On Foot", "mining": "Mining" },
   "buttons": [
     { "page": "Flight" },
     { "page": "Mining", "light": "AA3700" },
     { "page": "Cargo", "light": "AA3700" },
     { "page": "On Foot", "light": "AA3700" },
     { "page": "Targeting", "light": "AA3700" },
-    { "do": "hold", "keys": "Escape" },
+    null,
     { "do": "next_look", "light": "AA3700" },
     { "do": "hold", "keys": "PrintScreen", "light": "AA3700" }
   ],
@@ -107,7 +107,7 @@
       "keys": [
         { "label": "Inventory", "icon": "inventory", "do": "hold", "keys": "I" },
         { "label": "Reload", "icon": "reload", "do": "hold", "keys": "R" },
-        { "label": "Helmet", "icon": "helmet", "do": "hold", "keys": "LAlt+H" },
+        { "label": "Helmet", "icon": "helmet", "do": "toggle", "keys": "LAlt+H", "pulse": { "color": "D61C1C" } },
         { "label": "Flashlight", "icon": "flashlight", "legend": "ON", "do": "toggle", "keys": "T" },
         { "label": "Primary", "icon": "rifle", "do": "hold", "keys": "1" },
         { "label": "Secondary", "icon": "smg", "do": "hold", "keys": "2" },

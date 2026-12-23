@@ -12,9 +12,13 @@ pub struct Layout {
     pub buttons: [Option<Button>; 8],
     pub right_dials: [Option<Dial>; 3],
     pub pages: BTreeMap<String, Page>,
-    /// Pages the deck moves to when you switch into a mode in the game.
+    /// Pages the deck moves to when you switch into a mode in the game, or
+    /// on "seated" (sitting at a ship's controls) and "on_foot" (leaving them).
     #[serde(default)]
     pub follow: BTreeMap<String, String>,
+    /// The folder the layout was read from, for icons.
+    #[serde(skip)]
+    pub base: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -36,18 +40,45 @@ pub struct Key {
     pub gauge: Option<Gauge>,
     /// A live number beside the key's icon.
     pub count: Option<Count>,
-    /// A picture from icons.txt.
+    /// A picture: a name from icons.txt, or a PNG file (relative to the
+    /// layout file). A PNG with an empty label fills the key.
     pub icon: Option<String>,
+    /// A PNG drawn instead of `icon` while the key is lit or warning.
+    pub icon_on: Option<String>,
     /// The word in the lower window, lit while the key is on.
     pub legend: Option<String>,
     /// Another word for while it is off, such as CLOSED for OPEN.
     pub legend_off: Option<String>,
-    /// The light breathes while on, as a reminder.
-    #[serde(default)]
-    pub pulse: bool,
+    /// `true`: the light breathes while on, as a reminder. Or a colour the
+    /// key glows in and out in while it is lit, or while `when` is true in
+    /// the game.
+    pub pulse: Option<Pulse>,
     /// The legend lights red.
     #[serde(default)]
     pub danger: bool,
+}
+
+impl Key {
+    /// The light breathes while on.
+    pub fn breathes(&self) -> bool {
+        matches!(self.pulse, Some(Pulse::Breathe(true)))
+    }
+}
+
+/// An icon that names a PNG file rather than a picture from icons.txt.
+pub fn is_picture(icon: &str) -> bool {
+    icon.to_ascii_lowercase().ends_with(".png")
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum Pulse {
+    Breathe(bool),
+    Glow {
+        /// Hex RGB.
+        color: String,
+        when: Option<Signal>,
+    },
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -117,15 +148,19 @@ impl Layout {
             self.pages.contains_key(name).then_some(()).ok_or(format!("no page called {name:?}"))
         };
         page(&self.start)?;
-        for (mode, p) in &self.follow {
+        for (mode, p) in self.follow.iter().filter(|(m, _)| !matches!(m.as_str(), "seated" | "on_foot")) {
             serde_json::from_value::<Mode>(serde_json::Value::String(mode.clone()))
                 .map_err(|_| format!("follow: no game mode called {mode:?}"))?;
             page(p)?;
         }
         for key in self.pages.values().flat_map(|p| p.keys.iter().flatten()) {
-            if let Some(icon) = key.icon.as_ref().filter(|i| crate::icons::find(i).is_none()) {
+            let named = key.icon.as_ref().filter(|i| !is_picture(i));
+            if let Some(icon) = named.filter(|i| crate::icons::find(i).is_none()) {
                 return Err(format!("{}: no icon called {icon:?}", key.label));
             }
+        }
+        for p in ["seated", "on_foot"].iter().filter_map(|m| self.follow.get(*m)) {
+            page(p)?;
         }
         let mut acts: Vec<&Act> = vec![];
         for b in self.buttons.iter().flatten() {
@@ -169,6 +204,11 @@ impl Layout {
                 acts.push(a);
             }
             acts.extend(p.keys.iter().flatten().map(|k| &k.act));
+            for k in p.keys.iter().flatten() {
+                if let Some(Pulse::Glow { color, .. }) = &k.pulse {
+                    hex(color).ok_or(format!("{}: bad pulse colour {color:?}", k.label))?;
+                }
+            }
         }
         for a in acts {
             for s in a.strokes() {
