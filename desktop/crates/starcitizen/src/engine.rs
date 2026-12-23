@@ -301,7 +301,8 @@ impl Engine {
             _ => None,
         };
         let gauge = key.gauge.and_then(|g| ship?.gauge(g));
-        let icon = key.icon.as_ref().map(|i| match &self.layout.base {
+        let lit = matches!(state, State::On | State::Warning);
+        let icon = key.icon_on.as_ref().filter(|_| lit).or(key.icon.as_ref()).map(|i| match &self.layout.base {
             Some(base) => base.join(i),
             None => i.into(),
         });
@@ -546,7 +547,7 @@ mod tests {
     fn pulse_follows_the_game_or_the_light() {
         let text = include_str!("../layouts/tim.json").replace(
             r#"{ "label": "Doors", "do": "either", "off": "LAlt+O", "on": "LAlt+U", "shows": "doors_open" }"#,
-            r#"{ "label": "Doors", "do": "either", "off": "LAlt+O", "on": "LAlt+U", "shows": "doors_open", "icon": "doors.png", "pulse": { "color": "E8B000", "when": "doors_open" } }"#,
+            r#"{ "label": "Doors", "do": "either", "off": "LAlt+O", "on": "LAlt+U", "shows": "doors_open", "icon": "doors.png", "icon_on": "doors-open.png", "pulse": { "color": "E8B000", "when": "doors_open" } }"#,
         );
         let mut layout = Layout::parse(&text).unwrap();
         layout.base = Some("icons".into());
@@ -557,5 +558,6 @@ mod tests {
         e.set_ship(ship(r#"{"t":1000000,"vehicle.state.class_name":"ARGO_RAFT","vehicle.state.doors.open_state":1}"#), Instant::now());
         e.show_page("Cargo").unwrap();
         assert_eq!(e.tile(0).unwrap().pulse, Some([0xE8, 0xB0, 0]));
+        assert_eq!(e.tile(0).unwrap().icon, Some(std::path::Path::new("icons").join("doors-open.png")));
     }
 }

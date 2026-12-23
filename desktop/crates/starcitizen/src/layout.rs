@@ -43,6 +43,8 @@ pub struct Key {
     /// A PNG drawn on the key, relative to the layout file. With an empty
     /// label it fills the key.
     pub icon: Option<String>,
+    /// Drawn instead of `icon` while the key is lit or warning.
+    pub icon_on: Option<String>,
     /// The key glows in and out in this colour while it is lit, or while
     /// `when` is true in the game.
     pub pulse: Option<Pulse>,
