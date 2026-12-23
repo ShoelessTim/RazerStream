@@ -22,22 +22,18 @@ const FEED_EVERY: Duration = Duration::from_millis(250);
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let option = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
-    // A layout named on the command line, else layout.json in the app's own
-    // folder, else the one built in.
-    let file = option("--layout").map(PathBuf::from).or_else(|| default_layout().filter(|p| p.exists()));
+    // A layout named on the command line, else the first layout.json found in
+    // the usual folders, else the one built in.
+    let file = option("--layout").map(PathBuf::from).or_else(|| default_layouts().into_iter().find(|p| p.exists()));
     let layout = match &file {
-        Some(path) => {
-            let mut l = Layout::parse(&std::fs::read_to_string(path)?).map_err(|e| format!("{}: {e}", path.display()))?;
-            l.base = path.parent().map(PathBuf::from);
-            l
-        }
+        Some(path) => load_layout(path)?,
         None => Layout::parse(include_str!("../layouts/tim.json"))?,
     };
     match args.first().map(String::as_str) {
         Some("run") => {
             let stop = option("--for").map(|s| s.parse().map(Duration::from_secs)).transpose()?;
             let options = RunOptions { stop: stop.map(|d| Instant::now() + d), events: args.iter().any(|a| a == "--events") };
-            run(layout, option("--feed").map(PathBuf::from).or_else(default_feed), options)
+            run(layout, file, option("--feed").map(PathBuf::from).or_else(default_feed), options)
         }
         Some("check") => {
             println!("layout is fine: {} pages", layout.pages.len());
@@ -48,14 +44,24 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 }
 
-/// layout.json beside the app's icons: %LOCALAPPDATA%\RazerStream on Windows,
-/// ~/Library/Application Support/RazerStream on a Mac.
-fn default_layout() -> Option<PathBuf> {
-    let dir = match std::env::var_os("LOCALAPPDATA") {
-        Some(local) => PathBuf::from(local).join("RazerStream"),
-        None => PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support/RazerStream"),
+fn load_layout(path: &std::path::Path) -> Result<Layout, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut l = Layout::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    l.base = path.parent().map(PathBuf::from);
+    Ok(l)
+}
+
+/// Where layout.json is looked for, first match wins: "RazerStream Deck" on
+/// the Desktop, which the Mac editor saves into and which syncs between
+/// machines, then the app's own folder (%LOCALAPPDATA%\RazerStream on
+/// Windows, ~/Library/Application Support/RazerStream on a Mac).
+fn default_layouts() -> Vec<PathBuf> {
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
+    let own = match std::env::var_os("LOCALAPPDATA") {
+        Some(local) => Some(PathBuf::from(local).join("RazerStream")),
+        None => home.as_ref().map(|h| h.join("Library/Application Support/RazerStream")),
     };
-    Some(dir.join("layout.json"))
+    [home.map(|h| h.join("Desktop").join("RazerStream Deck")), own].into_iter().flatten().map(|d| d.join("layout.json")).collect()
 }
 
 /// Where Tim's telemetry feed writes on his PC.
@@ -81,7 +87,10 @@ macro_rules! say {
     }};
 }
 
-fn run(layout: Layout, feed: Option<PathBuf>, options: RunOptions) -> Result<(), Box<dyn Error>> {
+fn run(layout: Layout, file: Option<PathBuf>, feed: Option<PathBuf>, options: RunOptions) -> Result<(), Box<dyn Error>> {
+    if let Some(f) = &file {
+        say!("layout from {}; saving it again reloads it", f.display());
+    }
     match &feed {
         Some(f) => say!("reading ship state from {}", f.display()),
         None => say!("no feed file; keys will count presses"),
@@ -92,7 +101,7 @@ fn run(layout: Layout, feed: Option<PathBuf>, options: RunOptions) -> Result<(),
         match Deck::connect() {
             Ok(deck) => {
                 say!("deck connected");
-                match drive(deck, &mut engine, feed.as_deref(), options) {
+                match drive(deck, &mut engine, file.as_deref(), feed.as_deref(), options) {
                     Ok(()) => break,
                     Err(e) => say!("deck lost: {e}"),
                 }
@@ -115,6 +124,7 @@ struct Shown {
 fn drive<P: std::io::Read + std::io::Write>(
     mut deck: Deck<P>,
     engine: &mut Engine,
+    file: Option<&std::path::Path>,
     feed: Option<&std::path::Path>,
     options: RunOptions,
 ) -> std::io::Result<()> {
@@ -124,6 +134,7 @@ fn drive<P: std::io::Read + std::io::Write>(
     let mut shown = Shown { tiles: vec![None; TILE_COUNT], ..Default::default() };
     let mut first = true;
     let mut next_read = Instant::now();
+    let mut layout_stamp = file.and_then(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok());
     let started = Instant::now();
     loop {
         if options.stop.is_some_and(|t| Instant::now() >= t) {
@@ -134,6 +145,22 @@ fn drive<P: std::io::Read + std::io::Write>(
                 say!("{:6.1}s {event:?} on page {}", started.elapsed().as_secs_f32(), engine.page());
             }
             engine.handle(&event, &mut System);
+        }
+        // A saved layout takes over at once; a broken one is reported and skipped.
+        let stamp = file.and_then(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok());
+        if stamp != layout_stamp {
+            if layout_stamp.is_some() {
+                match file.map(load_layout) {
+                    Some(Ok(l)) => {
+                        engine.set_layout(l);
+                        first = true;
+                        say!("layout reloaded");
+                    }
+                    Some(Err(e)) => say!("layout not reloaded: {e}"),
+                    None => {}
+                }
+            }
+            layout_stamp = stamp;
         }
         if let (Some(path), true) = (feed, Instant::now() >= next_read) {
             engine.set_seen(feed::look(path, SystemTime::now()), Instant::now());

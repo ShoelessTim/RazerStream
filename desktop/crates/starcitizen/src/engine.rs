@@ -95,6 +95,14 @@ impl Engine {
         }
     }
 
+    /// Swaps in an edited layout, staying on the same page when it still exists.
+    pub fn set_layout(&mut self, layout: Layout) {
+        if !layout.pages.contains_key(&self.page) {
+            self.page = layout.start.clone();
+        }
+        self.layout = layout;
+    }
+
     pub fn page(&self) -> &str {
         &self.page
     }

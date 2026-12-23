@@ -106,7 +106,7 @@
       "keys": [
         { "label": "Inventory", "do": "hold", "keys": "I" },
         { "label": "Reload", "do": "hold", "keys": "R" },
-        { "label": "Helmet", "do": "hold", "keys": "LAlt+H" },
+        { "label": "Helmet", "do": "toggle", "keys": "LAlt+H", "pulse": { "color": "D61C1C" } },
         { "label": "Flashlight", "do": "toggle", "keys": "T" },
         { "label": "Primary", "do": "hold", "keys": "1" },
         { "label": "Secondary", "do": "hold", "keys": "2" },
