@@ -332,7 +332,7 @@ impl Engine {
     /// While a missile is locked on, they flash red with `blink`.
     pub fn button_lights(&self, blink: bool) -> Vec<(u8, [u8; 3])> {
         let alarm = self.ship.as_ref().is_some_and(|s| s.shows(crate::feed::Signal::MissileIncoming));
-        (1..8)
+        (0..8)
             .map(|i| {
                 if alarm {
                     return (i as u8 + 1, if blink { [214, 28, 28] } else { [0; 3] });

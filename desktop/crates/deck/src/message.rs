@@ -6,7 +6,7 @@ const DISPLAY: [u8; 2] = [0x00, 0x4D];
 pub enum Command {
     /// 0 to 10.
     Brightness(u8),
-    /// Physical button light, 2 to 8. Button 1 is the deck's own status light.
+    /// Physical button light, 1 to 8 (device ids 7 to 14).
     ButtonLight { button: u8, rgb: [u8; 3] },
     /// A 90x90 tile, top row first, RGB565 little-endian.
     TileImage { tile: usize, rgb565: Vec<u8> },
@@ -23,7 +23,7 @@ impl Command {
         let (code, data) = match self {
             Command::Brightness(level) => (0x09, vec![(*level).min(10)]),
             Command::ButtonLight { button, rgb: [r, g, b] } => {
-                assert!((2..=8).contains(button), "button {button} has no settable light");
+                assert!((1..=8).contains(button), "button {button} has no settable light");
                 (0x02, vec![6 + button, *r, *g, *b])
             }
             Command::TileImage { tile, rgb565 } => {
