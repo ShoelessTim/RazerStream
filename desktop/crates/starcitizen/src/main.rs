@@ -194,10 +194,7 @@ fn drive<P: std::io::Read + std::io::Write>(
             next_read = Instant::now() + FEED_EVERY;
         }
         engine.animate(started.elapsed());
-        // Pulsing keys breathe once every 1.2 s, in 8 steps each way.
-        let phase = started.elapsed().as_millis() % 1200;
-        let step = (if phase < 600 { phase } else { 1200 - phase }) * 8 / 600;
-        let glow = (step * 255 / 8) as u8;
+        let glow = draw::glow(started.elapsed().as_millis());
         let now = Shown {
             tiles: (0..TILE_COUNT)
                 .map(|i| engine.tile(i).map(|t| TileView { glow: if t.pulse.is_some() { glow } else { 0 }, ..t }))

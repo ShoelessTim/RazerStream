@@ -381,11 +381,42 @@ pub fn tile(view: &TileView, fonts: &mut Fonts) -> Picture {
     pic
 }
 
+/// The same hue as strong and bright as the screen can show it.
+fn vivid(color: [u8; 3]) -> [u8; 3] {
+    let (low, high) = (color.into_iter().min().unwrap_or(0), color.into_iter().max().unwrap_or(0));
+    if low == high {
+        return WHITE;
+    }
+    color.map(|v| (f32::from(v - low) * 255.0 / f32::from(high - low)).round() as u8)
+}
+
+/// How far a pulse is into its glow. It breathes once every 1.2 s in steps,
+/// and holds the very top for 150 ms: the deck is read in 100 ms steps, so a
+/// shorter flash could be missed.
+pub fn glow(millis: u128) -> u8 {
+    match millis % 1200 {
+        525..675 => u8::MAX,
+        t => ((if t < 600 { t } else { 1200 - t }) * 8 / 600 * 255 / 8) as u8,
+    }
+}
+
 /// A key that is all picture. The picture is the whole design, so nothing is
 /// drawn around it; a warning or a pulse washes over it instead.
 fn picture_tile(view: &TileView, icon: &Icon, lamp: f32, ink: [u8; 3], bar: [u8; 3], fonts: &mut Fonts) -> Picture {
     let mut pic = Picture::new(90, 90, BLACK);
     let reading = view.gauge.is_some() || view.detail.is_some();
+    // The pop: the picture on solid, bright colour, for one frame.
+    if let (Some(color), true, u8::MAX) = (view.pulse, view.flash, view.glow) {
+        let shape = outline(Frame::Rounded(8));
+        for y in 0..90 {
+            for x in 0..90 {
+                let d = icons::polygon(&shape, (x as f32 + 0.5, y as f32 + 0.5));
+                pic.blend(x, y, vivid(color), cover(d));
+            }
+        }
+        icon.draw(&mut pic, 45, 3, 84);
+        return pic;
+    }
     if reading {
         icon.draw(&mut pic, 45, 5, 58);
     } else {
@@ -645,7 +676,23 @@ mod tests {
             danger: false,
             pulse,
             glow,
+            flash: false,
         }
+    }
+
+    #[test]
+    fn a_flash_is_one_bright_frame() {
+        let path = std::env::temp_dir().join("sc-draw-icon-flash.png");
+        Picture::new(4, 4, [0; 3]).save_png(path.to_str().unwrap()).unwrap();
+        let mut v = view("", Some(path), Some([214, 28, 28]), glow(600));
+        v.flash = true;
+        // Inside the key but outside the test picture, which is only 16 wide.
+        let at = |v: &TileView| tile(v, &mut Fonts::default()).pixels[45 * 90 + 84];
+        assert_eq!(at(&v), [255, 0, 0]);
+        v.glow = glow(500);
+        assert!(at(&v)[0] < 160);
+        // The top lasts 150 ms of every 1.2 s, and nothing else reaches it.
+        assert_eq!((0..1200).filter(|t| glow(*t) == u8::MAX).count(), 150);
     }
 
     #[test]

@@ -62,6 +62,8 @@ pub struct TileView {
     /// Glowing in this colour; `glow` is how far into the glow, 0 to 255.
     pub pulse: Option<[u8; 3]>,
     pub glow: u8,
+    /// The top of the glow is one frame of full, bright colour.
+    pub flash: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -450,7 +452,7 @@ impl Engine {
         let pressed = self.touched.is_some_and(|(_, tile)| tile == index);
         let danger = key.danger;
         let pulse = match &key.pulse {
-            Some(Pulse::Glow { color, when }) => match (when, ship) {
+            Some(Pulse::Glow { color, when, .. }) => match (when, ship) {
                 (Some(s), Some(ship)) => ship.shows(*s),
                 (Some(_), None) => false,
                 (None, _) => state == State::On,
@@ -474,6 +476,7 @@ impl Engine {
             danger,
             pulse,
             glow: 0,
+            flash: matches!(key.pulse, Some(Pulse::Glow { flash: true, .. })),
         })
     }
 

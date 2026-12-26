@@ -78,6 +78,9 @@ pub enum Pulse {
         /// Hex RGB.
         color: String,
         when: Option<Signal>,
+        /// One frame of full, bright colour at the top of each glow.
+        #[serde(default)]
+        flash: bool,
     },
 }
 

@@ -106,7 +106,7 @@
       "keys": [
         { "label": "Inventory", "icon": "inventory", "do": "hold", "keys": "I" },
         { "label": "Reload", "icon": "reload", "do": "hold", "keys": "R" },
-        { "label": "Helmet", "icon": "helmet", "do": "toggle", "keys": "LAlt+H", "pulse": { "color": "D61C1C" } },
+        { "label": "Helmet", "icon": "helmet", "do": "toggle", "keys": "LAlt+H", "pulse": { "color": "D61C1C", "flash": true } },
         { "label": "Flashlight", "icon": "flashlight", "legend": "ON", "do": "toggle", "keys": "T" },
         { "label": "Primary", "icon": "rifle", "do": "hold", "keys": "1" },
         { "label": "Secondary", "icon": "smg", "do": "hold", "keys": "2" },

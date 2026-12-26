@@ -66,7 +66,8 @@ window, `pulse` makes it breathe while on and `danger` lights it red.
 
 A key with a PNG and no label is drawn as the picture alone, with no frame. The
 On Foot pictures are in `design/on-foot`. A dial takes an `icon` from
-`src/icons.txt` too; volumes show it inside a ring. The deck buzzes on touches
+`src/icons.txt` too; volumes show it inside a ring. Add `"flash": true` to a
+`pulse` colour for one bright frame at the top of each glow. The deck buzzes on touches
 only, since the buttons and dials already click.
 
 A button set to `next_look` tries on each maker's look in turn, naming it at the
