@@ -1,12 +1,12 @@
 //! Pictures of keys and dial labels in a ship maker's look.
 
 use crate::engine::{State, StripView, TileView};
+use crate::icons;
 use crate::looks::{Frame, Look};
 use embedded_graphics::{
     mono_font::{ascii, MonoTextStyle},
     pixelcolor::Rgb888,
     prelude::*,
-    primitives::{Circle, Line, Polyline, PrimitiveStyle, Rectangle, RoundedRectangle, Triangle},
     text::{Alignment, Text},
 };
 use std::collections::HashMap;
@@ -182,182 +182,336 @@ fn load_font(file: &str) -> Option<fontdue::Font> {
     fontdue::Font::from_bytes(bytes, fontdue::FontSettings::default()).ok()
 }
 
+/// The key's outline sits this far in from the edge of its 90 pixels.
+const A: f32 = 3.5;
+const B: f32 = 86.5;
+/// Legends are engraved in this on a lit window.
+const ENGRAVED: [u8; 3] = [8, 9, 10];
+const BLACK: [u8; 3] = [0; 3];
+/// Full brightness of a lamp in a TileView.
+pub const LAMP_FULL: u8 = 8;
+
+/// How much of a pixel a shape covers, from its distance to the shape's edge.
+fn cover(distance: f32) -> f32 {
+    (0.5 - distance).clamp(0.0, 1.0)
+}
+
+fn over(pixel: &mut [f32; 3], color: [u8; 3], alpha: f32) {
+    let alpha = alpha.clamp(0.0, 1.0);
+    for i in 0..3 {
+        pixel[i] = pixel[i] * (1.0 - alpha) + f32::from(color[i]) * alpha;
+    }
+}
+
+fn shaded(color: [u8; 3], amount: f32) -> [u8; 3] {
+    color.map(|v| (f32::from(v) * amount).round().clamp(0.0, 255.0) as u8)
+}
+
+/// An aircraft push switch in the maker's shape: a bezel, a window with the
+/// icon and name, and below it a legend that lights when the system is on.
+/// Only lit keys are bright; the rest stay quiet, as in a dark cockpit.
 pub fn tile(view: &TileView, fonts: &mut Fonts) -> Picture {
     let look = view.look;
-    let (back, frame, text) = match view.state {
-        State::Warning => (RED, WHITE, WHITE),
-        State::On => (mix(look.back, look.frame_color, 0.16), look.frame_color, look.value),
-        State::Plain => (look.back, mix(look.back, look.frame_color, 0.75), look.value),
-        State::Off => (look.back, mix(look.back, look.frame_color, 0.28), mix(look.back, look.value, 0.5)),
-        State::Unset => (look.back, mix(look.back, look.frame_color, 0.18), mix(look.back, look.value, 0.38)),
+    let warning = view.state == State::Warning;
+    let plain = view.state == State::Plain;
+    let lamp = match view.state {
+        State::Plain | State::Unset => 0.0,
+        _ => f32::from(view.lamp.min(LAMP_FULL)) / f32::from(LAMP_FULL),
     };
-    // A pulsing key breathes between a faint and a strong wash of its colour.
-    let (back, frame) = match view.pulse {
-        Some(color) => {
-            let g = f32::from(view.glow) / 255.0;
-            (mix(look.back, color, 0.12 + 0.5 * g), mix(frame, color, 0.6 + 0.4 * g))
+    let (mut frame, mut value, mut gauge, mut back) = (look.frame_color, look.value, look.gauge, look.back);
+    if warning {
+        (frame, value, gauge, back) = ([255, 96, 86], WHITE, WHITE, [150, 12, 14]);
+    } else if view.danger {
+        gauge = [255, 70, 62];
+    }
+    // A pulsing key breathes between a faint and a strong wash of its colour,
+    // and its legend lights in that colour.
+    if let Some(color) = view.pulse {
+        let g = f32::from(view.glow) / 255.0;
+        back = mix(back, color, 0.12 + 0.5 * g);
+        frame = mix(frame, color, 0.6 + 0.4 * g);
+        gauge = color;
+    }
+    let (bezel, ink, window) = if plain {
+        (mix(back, frame, 0.34), value, mix(back, frame, 0.08))
+    } else if warning {
+        (mix(back, frame, lamp), WHITE, mix([92, 14, 14], [225, 36, 34], lamp))
+    } else {
+        (
+            mix(mix(back, frame, 0.24), frame, lamp),
+            mix(mix(back, value, 0.52), mix(value, WHITE, 0.25), lamp),
+            mix(mix(back, frame, 0.05), mix(back, frame, 0.2), lamp),
+        )
+    };
+    let bezel_width = match look.frame {
+        Frame::Hairline => 1.2,
+        Frame::Brackets => 2.2,
+        _ => 2.0,
+    };
+    let word = view.legend.as_ref().filter(|_| lamp > 0.0 || !view.quiet);
+    // Hazard stripes take 6.5 pixels from the top or bottom of a lit key.
+    let (mut top, mut bottom) = (A + bezel_width + 2.0, B - bezel_width - 2.0);
+    let stripe = match look.frame {
+        Frame::StripeTop if lamp > 0.0 && word.is_some() => {
+            top += 6.5;
+            Some(top - 6.5)
         }
-        None => (back, frame),
+        Frame::StripeBottom if lamp > 0.0 && word.is_some() => {
+            bottom -= 6.5;
+            Some(bottom + 1.5)
+        }
+        _ => None,
     };
-    let mut pic = Picture::new(90, 90, [0; 3]);
-    frame_shape(&mut pic, look.frame, back, frame);
-    let extra = view.gauge.is_some() || view.detail.is_some();
-    if let Some(icon) = view.icon.as_deref().and_then(|p| fonts.icon(p)) {
-        // Shields, hull and counters keep their reading under the picture.
-        if extra && view.label.is_empty() {
-            icon.draw(&mut pic, 45, 6, 54);
-            if let Some(detail) = &view.detail {
-                label(&mut pic, detail, text, fonts.get(&look), 45, 60..84, 18.0);
+    let split = word.map(|_| bottom - 20.5);
+    let lower = split.unwrap_or(bottom);
+    let tall = lower - top;
+    let push = if view.pressed { 1.5 } else { 0.0 };
+
+    // Where the icon, name and extras go.
+    let icon = view.icon.as_deref().and_then(icons::find);
+    let picture = view.picture.as_deref().and_then(|p| fonts.icon(p));
+    let has_icon = icon.is_some() || picture.is_some();
+    let beside = view.detail.is_some() && has_icon;
+    let (mut size, mut icon_y, mut name_y) = if view.gauge.is_some() {
+        (28.0, top + 18.0, top + 43.0)
+    } else if split.is_some() {
+        (tall * 0.58, top + tall * 0.36, lower - tall * 0.17)
+    } else {
+        (35.0, top + tall * 0.4, lower - tall * 0.17)
+    };
+    if beside {
+        size = 27.0;
+    }
+    icon_y += push;
+    name_y += push;
+    let icon_x = if beside { 28.0 } else { 45.0 };
+    let line = if size > 30.0 { 2.1 } else { 1.9 };
+
+    let outline = outline(look.frame);
+    let mut pic = Picture::new(90, 90, BLACK);
+    for y in 0..90 {
+        for x in 0..90 {
+            let p = (x as f32 + 0.5, y as f32 + 0.5);
+            let d = icons::polygon(&outline, p);
+            let mut px = [0f32; 3];
+            // The bezel, lit from above; a pressed key loses the light.
+            let down = ((p.1 - A) / (B - A)).clamp(0.0, 1.0);
+            let light = if view.pressed { 0.72 + 0.25 * down } else { 1.06 - 0.14 * down };
+            let mut ring = (0.5 - d).min(d + bezel_width + 0.5).clamp(0.0, 1.0);
+            if look.frame == Frame::Brackets {
+                let near = |v: f32| !(A + 21.0..=B - 21.0).contains(&v);
+                ring *= if near(p.0) && near(p.1) { 1.0 } else { 0.0 };
+            }
+            over(&mut px, shaded(bezel, light), ring);
+            // The windows sit inside a dark gap.
+            let glass = cover(d + bezel_width + 2.0);
+            if let Some(from) = stripe {
+                if (from..from + 5.0).contains(&p.1) {
+                    let across = ((p.0 + p.1) % 12.0 - 6.0).abs();
+                    over(&mut px, shaded(bezel, 0.9), glass * (3.4 - across).clamp(0.0, 1.0));
+                }
+            }
+            let upper = glass * cover(top - p.1) * cover(p.1 - lower + if split.is_some() { 1.2 } else { 0.0 });
+            let depth = ((p.1 - top) / tall).clamp(0.0, 1.0);
+            let dim = if view.pressed { 0.75 } else { 1.0 };
+            over(&mut px, shaded(window, (1.0 - 0.18 * depth) * dim), upper);
+            if let Some(split) = split {
+                let legend = glass * cover(split + 1.2 - p.1) * cover(p.1 - bottom);
+                let depth = ((p.1 - split) / (bottom - split)).clamp(0.0, 1.0);
+                let face = mix(mix(back, frame, 0.07), gauge, lamp);
+                over(&mut px, mix(mix(face, WHITE, 0.06 * lamp), mix(face, BLACK, 0.04), depth), legend);
+                // Light spills up from a lit legend.
+                over(&mut px, gauge, upper * (-(split - p.1).max(0.0) / 6.0).exp() * 0.16 * lamp);
+            }
+            if let Some(icon) = icon {
+                let d = icon.distance(p, (icon_x, icon_y), size, line);
+                over(&mut px, ink, cover(d));
             }
             if let Some(level) = view.gauge {
-                gauge(&mut pic, view, level, back, frame, 70);
+                let bar = cover(((p.0 - 45.0).abs() - 30.0).max((p.1 - lower + 10.0).abs() - 3.0));
+                over(&mut px, bezel, bar * 0.35);
+                // A red bar once a shield or the hull is nearly gone.
+                let fill = if level < 0.25 && !warning { RED } else { gauge };
+                if p.0 < 15.0 + 60.0 * level && (p.0 - 15.0).rem_euclid(6.0) < 4.8 {
+                    over(&mut px, fill, bar);
+                }
             }
-        } else if view.label.is_empty() {
-            icon.draw(&mut pic, 45, 9, 72);
-        } else {
-            icon.draw(&mut pic, 45, 10, 48);
-            label(&mut pic, &view.label, text, fonts.get(&look), 45, 60..84, 13.0);
+            if look.frame == Frame::Rivets {
+                let near = |v: f32| if v < 45.0 { 10.5 } else { 79.5 };
+                over(&mut px, bezel, cover((p.0 - near(p.0)).hypot(p.1 - near(p.1)) - 1.6));
+            }
+            pic.pixels[y * 90 + x] = px.map(|v| v.round() as u8);
         }
-        return pic;
     }
-    let lit_bar = matches!(view.state, State::On) && !matches!(look.frame, Frame::StripeBottom) && !extra;
-    if lit_bar {
-        let Ok(()) = Rectangle::new(Point::new(30, 70), Size::new(30, 4))
-            .into_styled(PrimitiveStyle::with_fill(c(look.gauge)))
-            .draw(&mut pic);
+
+    // A PNG sits where a drawn icon would; with no name or legend it fills the key.
+    if let Some(p) = &picture {
+        if view.label.is_empty() && word.is_none() {
+            // Shields, hull and counters keep their reading under a smaller picture;
+            // the gauge bar is already drawn above, near the bottom of the key.
+            if view.gauge.is_some() || view.detail.is_some() {
+                p.draw(&mut pic, 45, 6, 54);
+                if let Some(detail) = &view.detail {
+                    one_line(&mut pic, detail, ink, fonts.get(&look), (45.0, 72.0), 70.0, 18.0);
+                }
+            } else {
+                p.draw(&mut pic, 45, 9, 72);
+            }
+            return pic;
+        }
+        let top = (icon_y - size / 2.0).max(0.0).round() as usize;
+        p.draw(&mut pic, icon_x.round() as usize, top, size.round() as usize);
     }
-    if !extra {
-        label(&mut pic, &view.label, text, fonts.get(&look), 45, 4..86, 18.0);
-        return pic;
+
+    let font = fonts.get(&look);
+    let narrow = matches!(look.frame, Frame::Slant | Frame::Rivets);
+    let width = if narrow { 66.0 } else { 70.0 };
+    if !has_icon {
+        let middle = (top + lower) as i32 / 2 + push as i32;
+        let room = if view.detail.is_some() { 14 } else { 0 };
+        label(&mut pic, &view.label, ink, font, 45, middle - 20 - room / 2..middle + 20 - room / 2, 17.0);
+        if let Some(detail) = &view.detail {
+            one_line(&mut pic, detail, ink, font, (45.0, lower - 12.0), width, 11.0);
+        }
+    } else {
+        one_line(&mut pic, &view.label, ink, font, (45.0, name_y), width, if split.is_some() { 12.5 } else { 14.0 });
+        if let Some(detail) = &view.detail {
+            one_line(&mut pic, detail, ink, font, (61.0, icon_y), 32.0, 25.0);
+        }
     }
-    let top = if view.detail.is_some() { 8..50 } else { 8..64 };
-    label(&mut pic, &view.label, text, fonts.get(&look), 45, top, 16.0);
-    if let Some(detail) = &view.detail {
-        let size = if view.state == State::Unset { 11.0 } else { 20.0 };
-        label(&mut pic, detail, text, fonts.get(&look), 45, 48..68, size);
-    }
-    if let Some(level) = view.gauge {
-        gauge(&mut pic, view, level, back, frame, 68);
+    if let (Some(legend), Some(split)) = (word, split) {
+        let color = mix(mix(back, value, 0.38), ENGRAVED, (lamp * 1.6).min(1.0));
+        one_line(&mut pic, legend, color, font, (45.0, (split + bottom) / 2.0 + 0.8 + push), 62.0, 15.0);
     }
     pic
 }
 
-/// A level bar across the key; red once a shield or the hull is nearly gone.
-fn gauge(pic: &mut Picture, view: &TileView, level: f32, back: [u8; 3], frame: [u8; 3], y: i32) {
-    let fill = match view.state {
-        State::Warning => WHITE,
-        _ if level < 0.25 => RED,
-        _ => view.look.gauge,
-    };
-    let (x, w) = (16, 58);
-    let Ok(()) = Rectangle::new(Point::new(x, y), Size::new(w, 7))
-        .into_styled(PrimitiveStyle::with_fill(c(mix(back, frame, 0.3))))
-        .draw(pic);
-    let filled = (level * w as f32).round() as u32;
-    if filled > 0 {
-        let Ok(()) = Rectangle::new(Point::new(x, y), Size::new(filled, 7))
-            .into_styled(PrimitiveStyle::with_fill(c(fill)))
-            .draw(pic);
-    }
-}
-
-/// One side's dial labels, 60 wide and 270 tall.
+/// One side's dials, 60 wide and 270 tall: a name, and a ring for a volume.
 pub fn strip(view: &StripView, fonts: &mut Fonts) -> Picture {
     let look = view.look;
-    let mut pic = Picture::new(60, 270, [0; 3]);
-    for (row, text) in view.labels.iter().enumerate() {
-        let y = row as i32 * 90;
-        let Some(text) = text else { continue };
-        let Ok(()) = Rectangle::new(Point::new(3, y + 3), Size::new(54, 84))
-            .into_styled(PrimitiveStyle::with_stroke(c(mix(look.back, look.frame_color, 0.6)), 1))
-            .draw(&mut pic);
-        let Ok(()) = Rectangle::new(Point::new(4, y + 4), Size::new(52, 82))
-            .into_styled(PrimitiveStyle::with_fill(c(look.back)))
-            .draw(&mut pic);
-        label(&mut pic, text, look.value, fonts.get(&look), 30, (y + 4)..(y + 86), 14.0);
+    let mut pic = Picture::new(60, 270, BLACK);
+    for row in 0..3 {
+        let Some(name) = &view.labels[row] else { continue };
+        let top = row * 90;
+        let Some(value) = &view.values[row] else {
+            let middle = top as i32 + 45;
+            let ink = mix(look.back, look.value, 0.75);
+            label(&mut pic, name, ink, fonts.get(&look), 30, middle - 20..middle + 20, 13.0);
+            continue;
+        };
+        let centre = (30.0, top as f32 + 36.0);
+        for y in top..top + 90 {
+            for x in 0..60 {
+                let p = (x as f32 + 0.5, y as f32 + 0.5);
+                let mut px = [0f32; 3];
+                let (dx, dy) = (p.0 - centre.0, p.1 - centre.1);
+                let ring = cover((dx.hypot(dy) - 23.0).abs() - 1.6);
+                // The ring runs clockwise from lower left to lower right.
+                let turn = (dy.atan2(dx).to_degrees() - 135.0).rem_euclid(360.0);
+                if turn <= 270.0 {
+                    over(&mut px, mix(look.back, look.frame_color, 0.3), ring);
+                }
+                if view.levels[row].is_some_and(|level| level > 0.0 && turn <= 270.0 * level) {
+                    over(&mut px, look.gauge, ring);
+                }
+                pic.pixels[y * 60 + x] = px.map(|v| v.round() as u8);
+            }
+        }
+        let font = fonts.get(&look);
+        one_line(&mut pic, value, mix(look.value, WHITE, 0.2), font, centre, 34.0, 16.0);
+        one_line(&mut pic, name, mix(look.back, look.value, 0.9), font, (30.0, top as f32 + 72.0), 56.0, 13.0);
     }
     pic
 }
 
-fn frame_shape(pic: &mut Picture, shape: Frame, back: [u8; 3], frame: [u8; 3]) {
-    let fill = PrimitiveStyle::with_fill(c(back));
-    let line = PrimitiveStyle::with_stroke(c(frame), 2);
-    let (a, b) = (4, 85); // inside the 4 px margin
-    let poly = |pic: &mut Picture, points: &[Point]| {
-        // Fill as triangles from the first point, then outline.
-        for w in points[1..].windows(2) {
-            let Ok(()) = Triangle::new(points[0], w[0], w[1]).into_styled(fill).draw(pic);
+/// The key's shape for each kind of frame; the last point repeats the first.
+fn outline(frame: Frame) -> Vec<(f32, f32)> {
+    let mut points = match frame {
+        Frame::Chamfer(k) => {
+            let k = k as f32;
+            vec![(A + k, A), (B, A), (B, B - k), (B - k, B), (A, B), (A, A + k)]
         }
-        let mut closed = points.to_vec();
-        closed.push(points[0]);
-        let Ok(()) = Polyline::new(&closed).into_styled(line).draw(pic);
-    };
-    let p = Point::new;
-    match shape {
-        Frame::Chamfer(k) => poly(pic, &[p(a + k, a), p(b, a), p(b, b - k), p(b - k, b), p(a, b), p(a, a + k)]),
-        Frame::ChamferOther(k) => poly(pic, &[p(a, a), p(b - k, a), p(b, a + k), p(b, b), p(a + k, b), p(a, b - k)]),
-        Frame::AllCorners(k) => poly(
-            pic,
-            &[p(a + k, a), p(b - k, a), p(b, a + k), p(b, b - k), p(b - k, b), p(a + k, b), p(a, b - k), p(a, a + k)],
-        ),
-        Frame::Slant => poly(pic, &[p(a + 10, a), p(b, a), p(b - 10, b), p(a, b)]),
+        Frame::ChamferOther(k) => {
+            let k = k as f32;
+            vec![(A, A), (B - k, A), (B, A + k), (B, B), (A + k, B), (A, B - k)]
+        }
+        Frame::AllCorners(k) => {
+            let k = k as f32;
+            vec![(A + k, A), (B - k, A), (B, A + k), (B, B - k), (B - k, B), (A + k, B), (A, B - k), (A, A + k)]
+        }
+        Frame::Slant => vec![(A + 8.0, A), (B, A), (B - 8.0, B), (A, B)],
+        Frame::Notches => vec![
+            (A, A),
+            (56.0, A),
+            (60.0, A + 4.0),
+            (76.0, A + 4.0),
+            (80.0, A),
+            (B, A),
+            (B, B),
+            (A, B),
+        ],
         Frame::Rounded(r) => {
-            let rect = RoundedRectangle::with_equal_corners(
-                Rectangle::new(p(a, a), Size::new(82, 82)),
-                Size::new(r, r),
-            );
-            let Ok(()) = rect.into_styled(fill).draw(pic);
-            let Ok(()) = rect.into_styled(line).draw(pic);
+            let r = r as f32;
+            let corners = [(B - r, A + r, 270f32), (B - r, B - r, 0.0), (A + r, B - r, 90.0), (A + r, A + r, 180.0)];
+            corners
+                .into_iter()
+                .flat_map(|(x, y, from)| {
+                    (0..=6).map(move |i| {
+                        let a = (from + 15.0 * i as f32).to_radians();
+                        (x + r * a.cos(), y + r * a.sin())
+                    })
+                })
+                .collect()
         }
-        _ => {
-            let rect = Rectangle::new(p(a, a), Size::new(82, 82));
-            let Ok(()) = rect.into_styled(fill).draw(pic);
-            let edge = match shape {
-                Frame::Hairline => PrimitiveStyle::with_stroke(c(frame), 1),
-                Frame::Brackets => PrimitiveStyle::with_stroke(c(back), 1),
-                _ => line,
-            };
-            let Ok(()) = rect.into_styled(edge).draw(pic);
-            extras(pic, shape, frame, back);
-        }
-    }
+        _ => vec![(A, A), (B, A), (B, B), (A, B)],
+    };
+    points.push(points[0]);
+    points
 }
 
-fn extras(pic: &mut Picture, shape: Frame, frame: [u8; 3], back: [u8; 3]) {
-    let p = Point::new;
-    let solid = PrimitiveStyle::with_fill(c(frame));
-    let thick = PrimitiveStyle::with_stroke(c(frame), 3);
-    match shape {
-        Frame::Rivets => {
-            for (x, y) in [(10, 10), (79, 10), (10, 79), (79, 79)] {
-                let Ok(()) = Circle::with_center(p(x, y), 5).into_styled(solid).draw(pic);
+/// Text on one line, centred on a point and shrunk to fit `width`.
+fn one_line(
+    pic: &mut Picture,
+    text: &str,
+    color: [u8; 3],
+    font: Option<&fontdue::Font>,
+    centre: (f32, f32),
+    width: f32,
+    largest: f32,
+) {
+    let Some(font) = font else {
+        let style = MonoTextStyle::new(&ascii::FONT_6X10, c(color));
+        let at = Point::new(centre.0 as i32, centre.1 as i32 + 3);
+        let Ok(_) = Text::with_alignment(text, at, style, Alignment::Center).draw(pic);
+        return;
+    };
+    let mut px = largest;
+    while px > 8.0 && measure(font, text, px) > width {
+        px -= 0.5;
+    }
+    // Capitals are about 0.7 of the size, so half of that centres them.
+    write_line(pic, text, color, font, centre.0, centre.1 + px * 0.35, px);
+}
+
+fn measure(font: &fontdue::Font, text: &str, px: f32) -> f32 {
+    text.chars().map(|ch| font.metrics(ch, px).advance_width).sum()
+}
+
+fn write_line(pic: &mut Picture, text: &str, color: [u8; 3], font: &fontdue::Font, centre_x: f32, baseline: f32, px: f32) {
+    let mut x = centre_x - measure(font, text, px) / 2.0;
+    for ch in text.chars() {
+        let (m, bitmap) = font.rasterize(ch, px);
+        for row in 0..m.height {
+            for col in 0..m.width {
+                let alpha = f32::from(bitmap[row * m.width + col]) / 255.0;
+                if alpha > 0.0 {
+                    let gx = (x + m.xmin as f32).round() as i32 + col as i32;
+                    let gy = (baseline - m.height as f32 - m.ymin as f32).round() as i32 + row as i32;
+                    pic.blend(gx, gy, color, alpha);
+                }
             }
         }
-        Frame::StripeBottom | Frame::StripeTop => {
-            let y0 = if shape == Frame::StripeTop { 6 } else { 76 };
-            for x in (0..90).step_by(10) {
-                let Ok(()) = Line::new(p(x, y0 + 8), p(x + 8, y0)).into_styled(PrimitiveStyle::with_stroke(c(frame), 3)).draw(pic);
-            }
-            // Keep the stripe inside the frame.
-            for (x0, x1) in [(0, 5), (85, 90)] {
-                let Ok(()) = Rectangle::new(p(x0, y0 - 1), Size::new((x1 - x0) as u32, 11))
-                    .into_styled(PrimitiveStyle::with_fill(Rgb888::BLACK))
-                    .draw(pic);
-            }
-        }
-        Frame::Brackets => {
-            for (x, y, dx, dy) in [(5, 5, 1, 1), (84, 5, -1, 1), (5, 84, 1, -1), (84, 84, -1, -1)] {
-                let Ok(()) = Line::new(p(x, y), p(x + 14 * dx, y)).into_styled(thick).draw(pic);
-                let Ok(()) = Line::new(p(x, y), p(x, y + 14 * dy)).into_styled(thick).draw(pic);
-            }
-        }
-        Frame::Notches => {
-            let gap = PrimitiveStyle::with_fill(Rgb888::BLACK);
-            let Ok(()) = Rectangle::new(p(62, 3), Size::new(16, 5)).into_styled(gap).draw(pic);
-            let Ok(()) = Rectangle::new(p(12, 82), Size::new(16, 5)).into_styled(gap).draw(pic);
-            let _ = back;
-        }
-        _ => {}
+        x += m.advance_width;
     }
 }
 
@@ -373,7 +527,7 @@ fn label(
 ) {
     let width = (centre_x * 2 - 12) as f32;
     let lines: Vec<String> = match text.split_once(' ') {
-        Some((a, b)) if text.len() > 9 => vec![a.to_owned(), b.to_owned()],
+        Some((a, b)) if text.len() > 7 => vec![a.to_owned(), b.to_owned()],
         _ => vec![text.to_owned()],
     };
     let mid = (rows.start + rows.end) / 2;
@@ -385,30 +539,14 @@ fn label(
         }
         return;
     };
-    let measure = |s: &str, px: f32| s.chars().map(|ch| font.metrics(ch, px).advance_width).sum::<f32>();
     let mut px = largest;
-    while px > 9.0 && lines.iter().any(|l| measure(l, px) > width) {
+    while px > 9.0 && lines.iter().any(|l| measure(font, l, px) > width) {
         px -= 0.5;
     }
     let line_height = px * 1.15;
     let top = mid as f32 - line_height * lines.len() as f32 / 2.0;
     for (i, line) in lines.iter().enumerate() {
-        let baseline = top + line_height * (i as f32 + 0.8);
-        let mut x = centre_x as f32 - measure(line, px) / 2.0;
-        for ch in line.chars() {
-            let (m, bitmap) = font.rasterize(ch, px);
-            for row in 0..m.height {
-                for col in 0..m.width {
-                    let alpha = f32::from(bitmap[row * m.width + col]) / 255.0;
-                    if alpha > 0.0 {
-                        let gx = (x + m.xmin as f32) as i32 + col as i32;
-                        let gy = (baseline - m.height as f32 - m.ymin as f32) as i32 + row as i32;
-                        pic.blend(gx, gy, color, alpha);
-                    }
-                }
-            }
-            x += m.advance_width;
-        }
+        write_line(pic, line, color, font, centre_x as f32, top + line_height * (i as f32 + 0.8), px);
     }
 }
 
@@ -423,8 +561,23 @@ mod tests {
     use super::*;
     use crate::looks::NEUTRAL;
 
-    fn view(label: &str, icon: Option<std::path::PathBuf>, pulse: Option<[u8; 3]>, glow: u8) -> TileView {
-        TileView { label: label.into(), state: State::Plain, look: NEUTRAL, gauge: None, detail: None, icon, pulse, glow }
+    fn view(label: &str, picture: Option<std::path::PathBuf>, pulse: Option<[u8; 3]>, glow: u8) -> TileView {
+        TileView {
+            label: label.into(),
+            state: State::Plain,
+            look: NEUTRAL,
+            gauge: None,
+            detail: None,
+            icon: None,
+            picture,
+            legend: None,
+            quiet: true,
+            lamp: 0,
+            pressed: false,
+            danger: false,
+            pulse,
+            glow,
+        }
     }
 
     #[test]

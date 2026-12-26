@@ -3,7 +3,7 @@ use starcitizen::draw::{self, Fonts, Picture};
 use starcitizen::engine::{Engine, State, StripView, TileView};
 use starcitizen::layout::Layout;
 use starcitizen::looks::{self, MAKERS};
-use starcitizen::{feed, output::System};
+use starcitizen::{feed, output::System, volume};
 use std::error::Error;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime};
@@ -13,11 +13,14 @@ rstream-starcitizen run [--for SECONDS] [--events] [--layout FILE] [--feed FILE]
                                                         drive the deck; --events logs every press
 rstream-starcitizen check [--layout FILE]               load a layout and report mistakes
 rstream-starcitizen preview PNG [--page NAME] [--layout FILE]   draw every ship look; no deck needed
+rstream-starcitizen volume [APP STEP]                   list app volumes, or move one by STEP percent
 
 Unofficial; not affiliated with or endorsed by Cloud Imperium Games.
 Close the Logitech/Loupedeck software first: only one program can hold the deck.";
 
 const FEED_EVERY: Duration = Duration::from_millis(250);
+/// Volumes also change outside the deck, so they are read on a timer too.
+const MIX_EVERY: Duration = Duration::from_millis(500);
 
 fn main() -> Result<(), Box<dyn Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -40,6 +43,19 @@ fn main() -> Result<(), Box<dyn Error>> {
             Ok(())
         }
         Some("preview") => preview(layout, args.get(1).ok_or(USAGE)?, option("--page")),
+        Some("volume") => {
+            if let Some(app) = args.get(1) {
+                let step = args.get(2).ok_or(USAGE)?.parse()?;
+                volume::change(app, step)?.ok_or(format!("{app} has made no sound yet"))?;
+            }
+            if let Ok((level, muted)) = volume::master() {
+                println!("{:3.0}%  the whole PC{}", level * 100.0, if muted { ", muted" } else { "" });
+            }
+            for s in volume::sessions()? {
+                println!("{:3.0}%  {}", s.volume * 100.0, s.app);
+            }
+            Ok(())
+        }
         _ => Err(USAGE.into()),
     }
 }
@@ -134,6 +150,7 @@ fn drive<P: std::io::Read + std::io::Write>(
     let mut shown = Shown { tiles: vec![None; TILE_COUNT], ..Default::default() };
     let mut first = true;
     let mut next_read = Instant::now();
+    let mut next_mix = Instant::now();
     let mut layout_stamp = file.and_then(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok());
     let started = Instant::now();
     loop {
@@ -144,11 +161,17 @@ fn drive<P: std::io::Read + std::io::Write>(
             if options.events {
                 say!("{:6.1}s {event:?} on page {}", started.elapsed().as_secs_f32(), engine.page());
             }
-            // A short tap on every press and touch, like the Loupedeck app gave.
-            if matches!(event, Event::Button { pressed: true, .. } | Event::TouchStart { .. }) {
+            // A short tap when a key on the screen is touched; the round buttons
+            // and dials click by themselves, so they don't buzz.
+            if matches!(event, Event::TouchStart { .. }) {
                 deck.send(&Command::Vibrate(0x01))?;
             }
             engine.handle(&event, &mut System);
+            next_mix = Instant::now();
+        }
+        if Instant::now() >= next_mix {
+            engine.set_mix(volume::mix());
+            next_mix = Instant::now() + MIX_EVERY;
         }
         // A saved layout takes over at once; a broken one is reported and skipped.
         let stamp = file.and_then(|f| std::fs::metadata(f).and_then(|m| m.modified()).ok());
@@ -170,6 +193,7 @@ fn drive<P: std::io::Read + std::io::Write>(
             engine.set_seen(feed::look(path, SystemTime::now()), Instant::now());
             next_read = Instant::now() + FEED_EVERY;
         }
+        engine.animate(started.elapsed());
         // Pulsing keys breathe once every 1.2 s, in 8 steps each way.
         let phase = started.elapsed().as_millis() % 1200;
         let step = (if phase < 600 { phase } else { 1200 - phase }) * 8 / 600;
@@ -210,6 +234,9 @@ fn preview(layout: Layout, png: &str, page: Option<String>) -> Result<(), Box<dy
     if let Some(page) = page {
         engine.show_page(&page)?;
     }
+    // Sample volumes, so the preview shows the readings.
+    let apps = ["StarCitizen.exe", "Discord.exe"].map(|a| volume::Session { app: a.to_owned(), volume: 0.24 });
+    engine.set_mix(volume::Mix { master: Some((1.0, false)), apps: apps.to_vec() });
     let mut fonts = Fonts::default();
     let all: Vec<_> = MAKERS.iter().map(|(_, _, l)| *l).chain([looks::NEUTRAL]).collect();
     let (columns, gap) = (2, 10);
@@ -241,6 +268,7 @@ fn preview(layout: Layout, png: &str, page: Option<String>) -> Result<(), Box<dy
                 (_, State::Off) if i % 3 != 0 => State::On,
                 (_, s) => s,
             };
+            view.lamp = if matches!(view.state, State::On | State::Warning) { draw::LAMP_FULL } else { 0 };
             screen.paste(&draw::tile(&view, &mut fonts), 60 + i % 4 * 90, i / 4 * 90);
         }
         for (side, x) in [(false, 0), (true, 420)] {
