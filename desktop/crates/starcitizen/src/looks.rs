@@ -37,10 +37,10 @@ const fn rgb(v: u32) -> [u8; 3] {
 }
 
 const DIN: &[&str] = &["bahnschrift.ttf", "DIN Condensed Bold.ttf", "DIN Alternate Bold.ttf"];
-const NARROW: &[&str] = &["ARIALNB.TTF", "arialnb.ttf", "Arial Narrow Bold.ttf"];
+const NARROW: &[&str] = &["ARIALNB.TTF", "arialnb.ttf", "Arial Narrow Bold.ttf", "framd.ttf"];
 const IMPACT: &[&str] = &["impact.ttf", "Impact.ttf"];
 const GEOMETRIC: &[&str] = &["Futura.ttc", "century.ttf", "segoeuib.ttf"];
-const HUMANIST: &[&str] = &["segoeuisb.ttf", "Avenir Next.ttc", "Avenir.ttc"];
+const HUMANIST: &[&str] = &["seguisb.ttf", "Avenir Next.ttc", "Avenir.ttc"];
 const GROTESK: &[&str] = &["arialbd.ttf", "Arial Bold.ttf", "Helvetica.ttc"];
 
 macro_rules! look {

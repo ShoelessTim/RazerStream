@@ -122,5 +122,10 @@ the device status light; the device drives it, so never write it.
 - On disconnect the read side sees an error or a flood of EOFs; treat that as a
   disconnect, close, and reconnect. The device answers the upgrade handshake
   fresh on each new session.
+- After other software is stopped by force, the first session can be silent:
+  the port opens and writes succeed, but nothing draws and no events come.
+  Require an answer (the handshake reply or a version reply), else close the
+  port and open it again. Seen on Windows; the reopen is not yet proven as the
+  cure.
 - Killing a process mid-framebuffer-write can wedge the device parser; a USB
   replug clears it.
