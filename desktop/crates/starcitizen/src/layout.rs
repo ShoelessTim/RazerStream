@@ -38,23 +38,47 @@ pub struct Key {
     pub group: Option<String>,
     /// A live bar along the bottom of the key.
     pub gauge: Option<Gauge>,
-    /// A live number under the key's name.
+    /// A live number beside the key's icon.
     pub count: Option<Count>,
-    /// A PNG drawn on the key, relative to the layout file. With an empty
-    /// label it fills the key.
+    /// A picture: a name from icons.txt, or a PNG file (relative to the
+    /// layout file). A PNG with an empty label fills the key.
     pub icon: Option<String>,
-    /// Drawn instead of `icon` while the key is lit or warning.
+    /// A PNG drawn instead of `icon` while the key is lit or warning.
     pub icon_on: Option<String>,
-    /// The key glows in and out in this colour while it is lit, or while
-    /// `when` is true in the game.
+    /// The word in the lower window, lit while the key is on.
+    pub legend: Option<String>,
+    /// Another word for while it is off, such as CLOSED for OPEN.
+    pub legend_off: Option<String>,
+    /// `true`: the light breathes while on, as a reminder. Or a colour the
+    /// key glows in and out in while it is lit, or while `when` is true in
+    /// the game.
     pub pulse: Option<Pulse>,
+    /// The legend lights red.
+    #[serde(default)]
+    pub danger: bool,
+}
+
+impl Key {
+    /// The light breathes while on.
+    pub fn breathes(&self) -> bool {
+        matches!(self.pulse, Some(Pulse::Breathe(true)))
+    }
+}
+
+/// An icon that names a PNG file rather than a picture from icons.txt.
+pub fn is_picture(icon: &str) -> bool {
+    icon.to_ascii_lowercase().ends_with(".png")
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct Pulse {
-    /// Hex RGB.
-    pub color: String,
-    pub when: Option<Signal>,
+#[serde(untagged)]
+pub enum Pulse {
+    Breathe(bool),
+    Glow {
+        /// Hex RGB.
+        color: String,
+        when: Option<Signal>,
+    },
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -63,6 +87,8 @@ pub struct Dial {
     pub left: Option<Act>,
     pub right: Option<Act>,
     pub press: Option<Act>,
+    /// A second job for a right dial; pressing it switches between the two.
+    pub other: Option<Box<Dial>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -89,6 +115,8 @@ pub enum Act {
     Wheel { step: i32 },
     /// One app's volume, in percent.
     AppVolume { app: String, step: i32 },
+    /// Tries on the next ship maker's look, then goes back to the ship's own.
+    NextLook,
     /// Does whatever key `key` (1 to 12) on the same page does.
     SameAsKey { key: usize },
     /// Not bound yet: shows its name, sends nothing.
@@ -125,6 +153,12 @@ impl Layout {
                 .map_err(|_| format!("follow: no game mode called {mode:?}"))?;
             page(p)?;
         }
+        for key in self.pages.values().flat_map(|p| p.keys.iter().flatten()) {
+            let named = key.icon.as_ref().filter(|i| !is_picture(i));
+            if let Some(icon) = named.filter(|i| crate::icons::find(i).is_none()) {
+                return Err(format!("{}: no icon called {icon:?}", key.label));
+            }
+        }
         for p in ["seated", "on_foot"].iter().filter_map(|m| self.follow.get(*m)) {
             page(p)?;
         }
@@ -139,7 +173,24 @@ impl Layout {
             }
         }
         fn dials(d: &[Option<Dial>; 3]) -> Vec<&Act> {
-            d.iter().flatten().flat_map(|d| [&d.left, &d.right, &d.press]).flatten().collect()
+            d.iter()
+                .flatten()
+                .flat_map(|d| [Some(d), d.other.as_deref()])
+                .flatten()
+                .flat_map(|d| [&d.left, &d.right, &d.press])
+                .flatten()
+                .collect()
+        }
+        for d in self.right_dials.iter().flatten() {
+            let Some(other) = &d.other else { continue };
+            if d.press.is_some() || other.press.is_some() || other.other.is_some() {
+                return Err(format!("{}: pressing this dial already switches it", d.label));
+            }
+        }
+        for (name, p) in &self.pages {
+            if p.dials.iter().flatten().any(|d| d.other.is_some()) {
+                return Err(format!("{name}: only a right dial can have a second job"));
+            }
         }
         acts.extend(dials(&self.right_dials));
         for (name, p) in &self.pages {
@@ -154,8 +205,8 @@ impl Layout {
             }
             acts.extend(p.keys.iter().flatten().map(|k| &k.act));
             for k in p.keys.iter().flatten() {
-                if let Some(pulse) = &k.pulse {
-                    hex(&pulse.color).ok_or(format!("{}: bad pulse colour {:?}", k.label, pulse.color))?;
+                if let Some(Pulse::Glow { color, .. }) = &k.pulse {
+                    hex(color).ok_or(format!("{}: bad pulse colour {color:?}", k.label))?;
                 }
             }
         }
@@ -192,5 +243,10 @@ mod tests {
         let good = include_str!("../layouts/tim.json");
         assert!(Layout::parse(&good.replace("\"keys\": \"N\"", "\"keys\": \"Nope\"")).is_err());
         assert!(Layout::parse(&good.replace("\"page\": \"Cargo\"", "\"page\": \"Cargoo\"")).is_err());
+        assert!(Layout::parse(&good.replace("\"icon\": \"gear\"", "\"icon\": \"geer\"")).is_err());
+        // A press cannot both switch the dial and do something else.
+        let both = good.replace("\"other\":", "\"press\": { \"do\": \"tap\", \"keys\": \"N\" }, \"other\":");
+        assert_ne!(both, good);
+        assert!(Layout::parse(&both).is_err());
     }
 }

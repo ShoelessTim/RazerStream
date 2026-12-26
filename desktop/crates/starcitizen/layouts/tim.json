@@ -8,29 +8,30 @@
     { "page": "On Foot", "light": "AA3700" },
     { "page": "Targeting", "light": "AA3700" },
     null,
-    null,
+    { "do": "next_look", "light": "AA3700" },
     { "do": "hold", "keys": "PrintScreen", "light": "AA3700" }
   ],
   "right_dials": [
     { "label": "Volume", "left": { "do": "tap", "keys": "VolumeDown" }, "right": { "do": "tap", "keys": "VolumeUp" }, "press": { "do": "tap", "keys": "VolumeMute" } },
     { "label": "Game vol", "left": { "do": "app_volume", "app": "StarCitizen.exe", "step": -2 }, "right": { "do": "app_volume", "app": "StarCitizen.exe", "step": 2 } },
-    { "label": "Discord", "left": { "do": "app_volume", "app": "Discord.exe", "step": -2 }, "right": { "do": "app_volume", "app": "Discord.exe", "step": 2 } }
+    { "label": "Discord", "left": { "do": "app_volume", "app": "Discord.exe", "step": -2 }, "right": { "do": "app_volume", "app": "Discord.exe", "step": 2 },
+      "other": { "label": "Music", "left": { "do": "app_volume", "app": "AMPLibraryAgent.exe", "step": -2 }, "right": { "do": "app_volume", "app": "AMPLibraryAgent.exe", "step": 2 } } }
   ],
   "pages": {
     "Flight": {
       "keys": [
-        { "label": "Flight Ready", "do": "toggle", "keys": "Num1" },
-        { "label": "Gear", "do": "toggle", "keys": "N", "shows": "gear" },
-        { "label": "Lights", "do": "toggle", "keys": "L", "shows": "lights" },
-        { "label": "VTOL", "do": "toggle", "keys": "K", "shows": "vtol" },
-        { "label": "Quantum", "do": "toggle", "keys": "Num7", "shows": "nav_mode" },
-        { "label": "Land Req", "do": "hold", "keys": "LAlt+N" },
-        { "label": "Power", "do": "toggle", "keys": "U", "shows": "power" },
-        { "label": "Exit Seat", "do": "hold", "keys": "Y" },
-        { "label": "Decoy", "do": "hold", "keys": "H", "shows": "missile_incoming" },
-        { "label": "Noise", "do": "hold", "keys": "J", "shows": "missile_incoming" },
-        { "label": "mobiGlas", "do": "hold", "keys": "F1" },
-        { "label": "Missiles", "do": "toggle", "keys": "Oem5", "shows": "missile_mode" }
+        { "label": "Flight", "icon": "ship", "legend": "READY", "do": "toggle", "keys": "Num1" },
+        { "label": "Gear", "icon": "gear", "legend": "DOWN", "do": "toggle", "keys": "N", "shows": "gear" },
+        { "label": "Lights", "icon": "lights", "legend": "ON", "do": "toggle", "keys": "L", "shows": "lights" },
+        { "label": "VTOL", "icon": "vtol", "legend": "ON", "do": "toggle", "keys": "K", "shows": "vtol" },
+        { "label": "Quantum", "icon": "quantum", "legend": "MODE", "do": "toggle", "keys": "Num7", "shows": "nav_mode" },
+        { "label": "Land Req", "icon": "landing", "do": "hold", "keys": "LAlt+N" },
+        { "label": "Power", "icon": "power", "legend": "ALL", "do": "toggle", "keys": "U", "shows": "power" },
+        { "label": "Exit Seat", "icon": "exit", "do": "hold", "keys": "Y" },
+        { "label": "Decoy", "icon": "decoy", "do": "hold", "keys": "H", "shows": "missile_incoming" },
+        { "label": "Noise", "icon": "noise", "do": "hold", "keys": "J", "shows": "missile_incoming" },
+        { "label": "mobiGlas", "icon": "mobiglas", "do": "hold", "keys": "F1" },
+        { "label": "Missiles", "icon": "missile", "legend": "ARMED", "danger": true, "do": "toggle", "keys": "Oem5", "shows": "missile_mode" }
       ],
       "dials": [
         { "label": "Speed lim", "left": { "do": "tap", "keys": "Num2" }, "right": { "do": "tap", "keys": "Num8" } },
@@ -40,18 +41,18 @@
     },
     "Cargo": {
       "keys": [
-        { "label": "Doors", "do": "either", "off": "LAlt+O", "on": "LAlt+U", "shows": "doors_open" },
-        { "label": "Flight Ready", "do": "toggle", "keys": "Num1" },
-        { "label": "Land Req", "do": "hold", "keys": "LAlt+N" },
-        { "label": "Exit Seat", "do": "hold", "keys": "Y" },
-        { "label": "Thrust", "do": "toggle", "keys": "I", "shows": "engines" },
-        { "label": "Shields", "do": "toggle", "keys": "O", "shows": "shields" },
-        { "label": "Weapons", "do": "toggle", "keys": "P", "shows": "weapons" },
-        { "label": "Quantum", "do": "toggle", "keys": "Num7", "shows": "nav_mode" },
-        { "label": "Tractor Arm", "do": "either", "off": "LAlt+P", "on": "LAlt+I" },
+        { "label": "Doors", "icon": "doors", "legend": "OPEN", "legend_off": "CLOSED", "pulse": true, "do": "either", "off": "LAlt+O", "on": "LAlt+U", "shows": "doors_open" },
+        { "label": "Flight", "icon": "ship", "legend": "READY", "do": "toggle", "keys": "Num1" },
+        { "label": "Land Req", "icon": "landing", "do": "hold", "keys": "LAlt+N" },
+        { "label": "Exit Seat", "icon": "exit", "do": "hold", "keys": "Y" },
+        { "label": "Thrust", "icon": "thrust", "legend": "POWER", "do": "toggle", "keys": "I", "shows": "engines" },
+        { "label": "Shields", "icon": "shield", "legend": "POWER", "do": "toggle", "keys": "O", "shows": "shields" },
+        { "label": "Weapons", "icon": "guns", "legend": "POWER", "do": "toggle", "keys": "P", "shows": "weapons" },
+        { "label": "Quantum", "icon": "quantum", "legend": "MODE", "do": "toggle", "keys": "Num7", "shows": "nav_mode" },
+        { "label": "Tractor Arm", "icon": "tractor", "legend": "DEPLOYED", "legend_off": "STOWED", "do": "either", "off": "LAlt+P", "on": "LAlt+I" },
         null,
-        { "label": "mobiGlas", "do": "hold", "keys": "F1" },
-        { "label": "Star Map", "do": "hold", "keys": "F2" }
+        { "label": "mobiGlas", "icon": "mobiglas", "do": "hold", "keys": "F1" },
+        { "label": "Star Map", "icon": "starmap", "do": "hold", "keys": "F2" }
       ],
       "dials": [
         { "label": "Tractor", "left": { "do": "tap", "keys": "Subtract" }, "right": { "do": "tap", "keys": "Add" } },
@@ -61,18 +62,18 @@
     },
     "Mining": {
       "keys": [
-        { "label": "Mining", "do": "toggle", "keys": "M", "shows": "mining_mode", "group": "mode" },
-        { "label": "Scan", "do": "toggle", "keys": "V", "shows": "scan_mode", "group": "mode" },
-        { "label": "Laser", "do": "toggle", "keys": "Num0" },
-        { "label": "Fracture", "do": "toggle", "keys": "Decimal" },
-        { "label": "Module 1", "do": "toggle", "keys": "LAlt+1" },
-        { "label": "Module 2", "do": "toggle", "keys": "LAlt+2" },
-        { "label": "Module 3", "do": "toggle", "keys": "LAlt+3" },
-        { "label": "Gimbal", "do": "toggle", "keys": "G" },
-        { "label": "Exit Seat", "do": "hold", "keys": "Y" },
+        { "label": "Mining", "icon": "mining", "legend": "MODE", "do": "toggle", "keys": "M", "shows": "mining_mode", "group": "mode" },
+        { "label": "Scan", "icon": "scan", "legend": "MODE", "do": "toggle", "keys": "V", "shows": "scan_mode", "group": "mode" },
+        { "label": "Laser", "icon": "laser", "legend": "FIRE", "do": "toggle", "keys": "Num0" },
+        { "label": "Fracture", "icon": "fracture", "legend": "SWAP", "do": "toggle", "keys": "Decimal" },
+        { "label": "Module 1", "icon": "module", "legend": "ACTIVE", "do": "toggle", "keys": "LAlt+1" },
+        { "label": "Module 2", "icon": "module", "legend": "ACTIVE", "do": "toggle", "keys": "LAlt+2" },
+        { "label": "Module 3", "icon": "module", "legend": "ACTIVE", "do": "toggle", "keys": "LAlt+3" },
+        { "label": "Gimbal", "icon": "gimbal", "legend": "LOCK", "do": "toggle", "keys": "G" },
+        { "label": "Exit Seat", "icon": "exit", "do": "hold", "keys": "Y" },
         null,
-        { "label": "Decoy", "do": "hold", "keys": "H", "shows": "missile_incoming" },
-        { "label": "Jettison", "do": "hold", "keys": "LAlt+J" }
+        { "label": "Decoy", "icon": "decoy", "do": "hold", "keys": "H", "shows": "missile_incoming" },
+        { "label": "Jettison", "icon": "jettison", "do": "hold", "keys": "LAlt+J" }
       ],
       "dials": [
         { "label": "Laser pwr", "left": { "do": "tap", "keys": "Num3" }, "right": { "do": "tap", "keys": "Num9" }, "press": { "do": "hold", "keys": "Decimal" } },
@@ -82,18 +83,18 @@
     },
     "Targeting": {
       "keys": [
-        { "label": "Guns", "do": "toggle", "keys": "8", "shows": "gun_mode" },
-        { "label": "Missiles", "do": "toggle", "keys": "Oem5", "shows": "missile_mode" },
-        { "label": "Shield Front", "do": "tap", "keys": "Insert", "gauge": "shield_front" },
-        { "label": "Attacker", "do": "tap", "keys": "4" },
-        { "label": "Gimbal", "do": "toggle", "keys": "G", "shows": "gimbals_locked" },
-        { "label": "Shield Left", "do": "tap", "keys": "Minus", "gauge": "shield_left" },
-        { "label": "Shield Reset", "do": "tap", "keys": "Period", "gauge": "shields" },
-        { "label": "Shield Right", "do": "tap", "keys": "Equals", "gauge": "shield_right" },
-        { "label": "Decoy", "do": "hold", "keys": "H", "shows": "missile_incoming", "count": "decoys" },
-        { "label": "Noise", "do": "hold", "keys": "J", "shows": "missile_incoming", "count": "noise" },
-        { "label": "Shield Back", "do": "tap", "keys": "Delete", "gauge": "shield_back" },
-        { "label": "Hull", "do": "show", "gauge": "hull" }
+        { "label": "Guns", "icon": "guns", "legend": "ARMED", "danger": true, "do": "toggle", "keys": "8", "shows": "gun_mode" },
+        { "label": "Missiles", "icon": "missile", "legend": "ARMED", "danger": true, "do": "toggle", "keys": "Oem5", "shows": "missile_mode" },
+        { "label": "Shield Front", "icon": "shield_front", "do": "tap", "keys": "Insert", "gauge": "shield_front" },
+        { "label": "Attacker", "icon": "attacker", "do": "tap", "keys": "4" },
+        { "label": "Gimbal", "icon": "gimbal", "legend": "LOCK", "do": "toggle", "keys": "G", "shows": "gimbals_locked" },
+        { "label": "Shield Left", "icon": "shield_left", "do": "tap", "keys": "Minus", "gauge": "shield_left" },
+        { "label": "Shield Reset", "icon": "shield_reset", "do": "tap", "keys": "Period", "gauge": "shields" },
+        { "label": "Shield Right", "icon": "shield_right", "do": "tap", "keys": "Equals", "gauge": "shield_right" },
+        { "label": "Decoy", "icon": "decoy", "do": "hold", "keys": "H", "shows": "missile_incoming", "count": "decoys" },
+        { "label": "Noise", "icon": "noise", "do": "hold", "keys": "J", "shows": "missile_incoming", "count": "noise" },
+        { "label": "Shield Back", "icon": "shield_back", "do": "tap", "keys": "Delete", "gauge": "shield_back" },
+        { "label": "Hull", "icon": "hull", "do": "show", "gauge": "hull" }
       ],
       "dials": [
         { "label": "Targets", "left": { "do": "tap", "keys": "Num4" }, "right": { "do": "tap", "keys": "Num6" }, "press": { "do": "hold", "keys": "Num5" } },
@@ -103,18 +104,18 @@
     },
     "On Foot": {
       "keys": [
-        { "label": "Inventory", "do": "hold", "keys": "I" },
-        { "label": "Reload", "do": "hold", "keys": "R" },
-        { "label": "Helmet", "do": "toggle", "keys": "LAlt+H", "pulse": { "color": "D61C1C" } },
-        { "label": "Flashlight", "do": "toggle", "keys": "T" },
-        { "label": "Primary", "do": "hold", "keys": "1" },
-        { "label": "Secondary", "do": "hold", "keys": "2" },
-        { "label": "Sidearm", "do": "hold", "keys": "3" },
-        { "label": "Gadget", "do": "hold", "keys": "5" },
-        { "label": "Meds", "do": "hold", "keys": "4" },
-        { "label": "Grenade", "do": "hold", "keys": "G" },
-        { "label": "mobiGlas", "do": "hold", "keys": "F1" },
-        { "label": "Star Map", "do": "hold", "keys": "F2" }
+        { "label": "Inventory", "icon": "inventory", "do": "hold", "keys": "I" },
+        { "label": "Reload", "icon": "reload", "do": "hold", "keys": "R" },
+        { "label": "Helmet", "icon": "helmet", "do": "toggle", "keys": "LAlt+H", "pulse": { "color": "D61C1C" } },
+        { "label": "Flashlight", "icon": "flashlight", "legend": "ON", "do": "toggle", "keys": "T" },
+        { "label": "Primary", "icon": "rifle", "do": "hold", "keys": "1" },
+        { "label": "Secondary", "icon": "smg", "do": "hold", "keys": "2" },
+        { "label": "Sidearm", "icon": "pistol", "do": "hold", "keys": "3" },
+        { "label": "Gadget", "icon": "gadget", "do": "hold", "keys": "5" },
+        { "label": "Meds", "icon": "meds", "do": "hold", "keys": "4" },
+        { "label": "Grenade", "icon": "grenade", "do": "hold", "keys": "G" },
+        { "label": "mobiGlas", "icon": "mobiglas", "do": "hold", "keys": "F1" },
+        { "label": "Star Map", "icon": "starmap", "do": "hold", "keys": "F2" }
       ],
       "dials": [
         { "label": "Wheel", "left": { "do": "wheel", "step": -1 }, "right": { "do": "wheel", "step": 1 } },
