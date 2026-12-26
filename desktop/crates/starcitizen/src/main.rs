@@ -1,4 +1,4 @@
-use deck::{Command, Deck, TILE_COUNT};
+use deck::{Command, Deck, Event, TILE_COUNT};
 use starcitizen::draw::{self, Fonts, Picture};
 use starcitizen::engine::{Engine, State, StripView, TileView};
 use starcitizen::layout::Layout;
@@ -160,6 +160,10 @@ fn drive<P: std::io::Read + std::io::Write>(
         for event in deck.poll()? {
             if options.events {
                 say!("{:6.1}s {event:?} on page {}", started.elapsed().as_secs_f32(), engine.page());
+            }
+            // A short tap on every press and touch, like the Loupedeck app gave.
+            if matches!(event, Event::Button { pressed: true, .. } | Event::TouchStart { .. }) {
+                deck.send(&Command::Vibrate(0x01))?;
             }
             engine.handle(&event, &mut System);
             next_mix = Instant::now();

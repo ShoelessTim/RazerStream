@@ -494,7 +494,7 @@ impl Engine {
     /// While a missile is locked on, they flash red with `blink`.
     pub fn button_lights(&self, blink: bool) -> Vec<(u8, [u8; 3])> {
         let alarm = self.ship.as_ref().is_some_and(|s| s.shows(crate::feed::Signal::MissileIncoming));
-        (1..8)
+        (0..8)
             .map(|i| {
                 if alarm {
                     return (i as u8 + 1, if blink { [214, 28, 28] } else { [0; 3] });
@@ -575,7 +575,10 @@ mod tests {
     }
 
     fn ship(json: &str) -> Option<Ship> {
-        let path = std::env::temp_dir().join(format!("sc-engine-{}.json", json.len()));
+        // Tests run side by side, so each call gets its own file.
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("sc-engine-{}-{n}.json", std::process::id()));
         std::fs::write(&path, json).unwrap();
         feed::read(&path, UNIX_EPOCH + Duration::from_secs(1_000_001))
     }
@@ -734,8 +737,26 @@ mod tests {
     }
 
     #[test]
-    fn page_follows_the_game_once() {
+    fn tims_deck_stays_on_its_page() {
         let (mut e, mut n) = (engine(), Notebook::default());
+        let now = Instant::now();
+        e.handle(&Event::Button { id: 9, pressed: true }, &mut n);
+        let page = e.page().to_owned();
+        let seat = Seen::Seated(ship(r#"{"t":1000000,"vehicle.state.class_name":"MISC_Prospector","actor.state.operator_mode":7}"#).unwrap());
+        e.set_seen(seat, now);
+        e.set_seen(Seen::OnFoot, now);
+        e.set_seen(Seen::OnFoot, now + Duration::from_secs(10));
+        assert_eq!(e.page(), page);
+    }
+
+    #[test]
+    fn page_follows_the_game_once() {
+        // Tim's layout stays put; this checks following for layouts that ask for it.
+        let mut layout = Layout::parse(include_str!("../layouts/tim.json")).unwrap();
+        for (k, v) in [("seated", "Flight"), ("on_foot", "On Foot"), ("mining", "Mining")] {
+            layout.follow.insert(k.to_owned(), v.to_owned());
+        }
+        let (mut e, mut n) = (Engine::new(layout), Notebook::default());
         let now = Instant::now();
         let seat = |mode: u8| {
             Seen::Seated(ship(&format!(r#"{{"t":1000000,"vehicle.state.class_name":"MISC_Prospector","actor.state.operator_mode":{mode}}}"#)).unwrap())

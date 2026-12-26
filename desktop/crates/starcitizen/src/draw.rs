@@ -347,7 +347,16 @@ pub fn tile(view: &TileView, fonts: &mut Fonts) -> Picture {
     // A PNG sits where a drawn icon would; with no name or legend it fills the key.
     if let Some(p) = &picture {
         if view.label.is_empty() && word.is_none() {
-            p.draw(&mut pic, 45, 9, 72);
+            // Shields, hull and counters keep their reading under a smaller picture;
+            // the gauge bar is already drawn above, near the bottom of the key.
+            if view.gauge.is_some() || view.detail.is_some() {
+                p.draw(&mut pic, 45, 6, 54);
+                if let Some(detail) = &view.detail {
+                    one_line(&mut pic, detail, ink, fonts.get(&look), (45.0, 72.0), 70.0, 18.0);
+                }
+            } else {
+                p.draw(&mut pic, 45, 9, 72);
+            }
             return pic;
         }
         let top = (icon_y - size / 2.0).max(0.0).round() as usize;
@@ -585,6 +594,16 @@ mod tests {
         // A missing file falls back to the plain label.
         let missing = tile(&view("", Some("nope.png".into()), None, 0), &mut Fonts::default());
         assert_ne!(missing.pixels[45 * 90 + 45], [10, 200, 30]);
+    }
+
+    #[test]
+    fn icon_keys_keep_their_shield_bar() {
+        let path = std::env::temp_dir().join("sc-draw-icon-gauge.png");
+        Picture::new(4, 4, [10, 200, 30]).save_png(path.to_str().unwrap()).unwrap();
+        let mut v = view("", Some(path), None, 0);
+        v.gauge = Some(0.1);
+        let drawn = tile(&v, &mut Fonts::default());
+        assert_eq!(drawn.pixels[73 * 90 + 18], RED);
     }
 
     #[test]

@@ -6,7 +6,7 @@ const DISPLAY: [u8; 2] = [0x00, 0x4D];
 pub enum Command {
     /// 0 to 10.
     Brightness(u8),
-    /// Physical button light, 2 to 8. Button 1 is the deck's own status light.
+    /// Physical button light, 1 to 8 (device ids 7 to 14).
     ButtonLight { button: u8, rgb: [u8; 3] },
     /// A 90x90 tile, top row first, RGB565 little-endian.
     TileImage { tile: usize, rgb565: Vec<u8> },
@@ -14,6 +14,8 @@ pub enum Command {
     Image { x: usize, y: usize, width: usize, height: usize, rgb565: Vec<u8> },
     Draw,
     Version,
+    /// A buzz from the deck's motor. 0x01 is a short tap, 0x0A medium, 0x0F long.
+    Vibrate(u8),
 }
 
 impl Command {
@@ -21,7 +23,7 @@ impl Command {
         let (code, data) = match self {
             Command::Brightness(level) => (0x09, vec![(*level).min(10)]),
             Command::ButtonLight { button, rgb: [r, g, b] } => {
-                assert!((2..=8).contains(button), "button {button} has no settable light");
+                assert!((1..=8).contains(button), "button {button} has no settable light");
                 (0x02, vec![6 + button, *r, *g, *b])
             }
             Command::TileImage { tile, rgb565 } => {
@@ -36,6 +38,7 @@ impl Command {
             }
             Command::Draw => (0x0F, DISPLAY.to_vec()),
             Command::Version => (0x07, Vec::new()),
+            Command::Vibrate(pattern) => (0x1B, vec![*pattern]),
         };
         let mut out = vec![(3 + data.len()).min(0xFF) as u8, code, transaction];
         out.extend(data);
@@ -102,6 +105,7 @@ mod tests {
         assert_eq!(Command::Brightness(99).encode(1), [4, 0x09, 1, 10]);
         let light = Command::ButtonLight { button: 2, rgb: [255, 128, 0] };
         assert_eq!(light.encode(1), [7, 0x02, 1, 8, 255, 128, 0]);
+        assert_eq!(Command::Vibrate(1).encode(3), [4, 0x1B, 3, 1]);
         let image = Command::TileImage { tile: 4, rgb565: vec![1, 2] };
         assert_eq!(image.encode(9), [15, 0x10, 9, 0, 0x4D, 0, 60, 0, 90, 0, 90, 0, 90, 1, 2]);
         let strip = Command::Image { x: 420, y: 0, width: 60, height: 270, rgb565: vec![3] };
