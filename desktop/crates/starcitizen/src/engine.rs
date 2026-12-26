@@ -71,6 +71,8 @@ pub struct StripView {
     pub values: [Option<String>; 3],
     /// The same from 0 to 1, for the ring.
     pub levels: [Option<f32>; 3],
+    /// Pictures from icons.txt.
+    pub icons: [Option<String>; 3],
     pub look: Look,
 }
 
@@ -481,13 +483,19 @@ impl Engine {
         let dials = [0, 1, 2].map(|i| if right { self.right_dial(i) } else { page[i].as_ref() });
         let mut labels = dials.map(|d| d.map(|d| d.label.clone()));
         let readings = dials.map(|d| d.and_then(|d| self.reading(d)));
+        let mut icons = dials.map(|d| d.and_then(|d| d.icon.clone()));
+        for (icon, reading) in icons.iter_mut().zip(&readings) {
+            if reading.as_ref().is_some_and(|r| r.0 == "Muted") {
+                *icon = Some("speaker_off".to_owned());
+            }
+        }
         let levels = [0, 1, 2].map(|i| readings[i].as_ref().and_then(|r| r.1));
         let values = readings.map(|r| r.map(|r| r.0));
         // The top right label names a look being tried on.
         if right && self.trying.is_some() {
             labels[0] = Some(look.name.to_owned());
         }
-        StripView { labels, values, levels, look }
+        StripView { labels, values, levels, icons, look }
     }
 
     /// Lights for physical buttons 2 to 8; the first is the deck's own.
@@ -679,6 +687,7 @@ mod tests {
         e.handle(&Event::Button { id: 6, pressed: true }, &mut n);
         e.set_mix(Mix { master: Some((0.4, true)), apps });
         assert_eq!(shown(&e), ["Muted", "24%", "50%"]);
+        assert_eq!(e.strip(true).icons.map(|i| i.unwrap_or_default()), ["speaker_off", "game", "music"]);
         assert_eq!(e.strip(false).values, [None, None, None]);
     }
 

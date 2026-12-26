@@ -105,6 +105,11 @@ impl Fonts {
         self.fonts.entry(look.name).or_insert_with(|| look.fonts.iter().find_map(|f| load_font(f))).as_ref()
     }
 
+    /// Forgets key pictures, so edited files are read again.
+    pub fn forget_pictures(&mut self) {
+        self.icons.clear();
+    }
+
     fn icon(&mut self, path: &std::path::Path) -> Option<Icon> {
         self.icons.entry(path.to_owned()).or_insert_with(|| Icon::load(path)).clone()
     }
@@ -243,6 +248,10 @@ pub fn tile(view: &TileView, fonts: &mut Fonts) -> Picture {
             mix(mix(back, frame, 0.05), mix(back, frame, 0.2), lamp),
         )
     };
+    let picture = view.picture.as_deref().and_then(|p| fonts.icon(p));
+    if let (Some(p), true, None) = (&picture, view.label.is_empty(), &view.legend) {
+        return picture_tile(view, p, lamp, value, gauge, fonts);
+    }
     let bezel_width = match look.frame {
         Frame::Hairline => 1.2,
         Frame::Brackets => 2.2,
@@ -269,7 +278,6 @@ pub fn tile(view: &TileView, fonts: &mut Fonts) -> Picture {
 
     // Where the icon, name and extras go.
     let icon = view.icon.as_deref().and_then(icons::find);
-    let picture = view.picture.as_deref().and_then(|p| fonts.icon(p));
     let has_icon = icon.is_some() || picture.is_some();
     let beside = view.detail.is_some() && has_icon;
     let (mut size, mut icon_y, mut name_y) = if view.gauge.is_some() {
@@ -344,12 +352,8 @@ pub fn tile(view: &TileView, fonts: &mut Fonts) -> Picture {
         }
     }
 
-    // A PNG sits where a drawn icon would; with no name or legend it fills the key.
+    // A PNG sits where a drawn icon would.
     if let Some(p) = &picture {
-        if view.label.is_empty() && word.is_none() {
-            p.draw(&mut pic, 45, 9, 72);
-            return pic;
-        }
         let top = (icon_y - size / 2.0).max(0.0).round() as usize;
         p.draw(&mut pic, icon_x.round() as usize, top, size.round() as usize);
     }
@@ -377,42 +381,115 @@ pub fn tile(view: &TileView, fonts: &mut Fonts) -> Picture {
     pic
 }
 
-/// One side's dials, 60 wide and 270 tall: a name, and a ring for a volume.
+/// A key that is all picture. The picture is the whole design, so nothing is
+/// drawn around it; a warning or a pulse washes over it instead.
+fn picture_tile(view: &TileView, icon: &Icon, lamp: f32, ink: [u8; 3], bar: [u8; 3], fonts: &mut Fonts) -> Picture {
+    let mut pic = Picture::new(90, 90, BLACK);
+    let reading = view.gauge.is_some() || view.detail.is_some();
+    if reading {
+        icon.draw(&mut pic, 45, 5, 58);
+    } else {
+        icon.draw(&mut pic, 45, 3, 84);
+    }
+    let wash = match view.pulse {
+        _ if view.state == State::Warning => Some((RED, 0.15 + 0.45 * lamp)),
+        Some(color) => Some((color, 0.12 + 0.38 * f32::from(view.glow) / 255.0)),
+        None if view.pressed => Some((WHITE, 0.14)),
+        None => None,
+    };
+    if let Some((color, alpha)) = wash {
+        let shape = outline(Frame::Rounded(8));
+        for y in 0..90 {
+            for x in 0..90 {
+                let d = icons::polygon(&shape, (x as f32 + 0.5, y as f32 + 0.5));
+                pic.blend(x, y, color, alpha * cover(d));
+            }
+        }
+    }
+    if let Some(detail) = &view.detail {
+        one_line(&mut pic, detail, ink, fonts.get(&view.look), (45.0, 74.0), 70.0, 19.0);
+    }
+    if let Some(level) = view.gauge {
+        // A red bar once a shield or the hull is nearly gone.
+        let fill = if level < 0.25 && view.state != State::Warning { RED } else { bar };
+        for y in 70..77 {
+            for x in 16..74 {
+                let on = ((x - 16) as f32) < 58.0 * level;
+                pic.blend(x, y, if on { fill } else { mix(BLACK, bar, 0.22) }, 1.0);
+            }
+        }
+    }
+    pic
+}
+
+/// One side's dials, 60 wide and 270 tall, with no boxes round them. A volume
+/// is a ring with its icon inside and the reading below; any other dial is
+/// its icon and name.
 pub fn strip(view: &StripView, fonts: &mut Fonts) -> Picture {
     let look = view.look;
     let mut pic = Picture::new(60, 270, BLACK);
     for row in 0..3 {
         let Some(name) = &view.labels[row] else { continue };
         let top = row * 90;
+        let y = |v: f32| top as f32 + v;
+        let icon = view.icons[row].as_deref().and_then(icons::find);
+        let quiet = mix(look.back, look.value, 0.6);
         let Some(value) = &view.values[row] else {
-            let middle = top as i32 + 45;
-            let ink = mix(look.back, look.value, 0.75);
-            label(&mut pic, name, ink, fonts.get(&look), 30, middle - 20..middle + 20, 13.0);
+            let Some(icon) = icon else {
+                let middle = top as i32 + 45;
+                label(&mut pic, name, quiet, fonts.get(&look), 30, middle - 20..middle + 20, 13.0);
+                continue;
+            };
+            paint_icon(&mut pic, icon, mix(look.back, look.value, 0.85), (30.0, y(33.0)), 28.0, top);
+            label(&mut pic, name, quiet, fonts.get(&look), 30, top as i32 + 52..top as i32 + 82, 12.0);
             continue;
         };
-        let centre = (30.0, top as f32 + 36.0);
-        for y in top..top + 90 {
-            for x in 0..60 {
-                let p = (x as f32 + 0.5, y as f32 + 0.5);
-                let mut px = [0f32; 3];
+        let centre = (30.0, y(30.0));
+        let level = view.levels[row];
+        let at = |turn: f32| {
+            let a = (135.0 + turn).to_radians();
+            (centre.0 + RING * a.cos(), centre.1 + RING * a.sin())
+        };
+        for py in top..top + 90 {
+            for px in 0..60 {
+                let p = (px as f32 + 0.5, py as f32 + 0.5);
                 let (dx, dy) = (p.0 - centre.0, p.1 - centre.1);
-                let ring = cover((dx.hypot(dy) - 23.0).abs() - 1.6);
                 // The ring runs clockwise from lower left to lower right.
                 let turn = (dy.atan2(dx).to_degrees() - 135.0).rem_euclid(360.0);
-                if turn <= 270.0 {
-                    over(&mut px, mix(look.back, look.frame_color, 0.3), ring);
+                let arc = |end: f32, half: f32| {
+                    let tip = |t: f32| (p.0 - at(t).0).hypot(p.1 - at(t).1);
+                    let body = if turn <= end { (dx.hypot(dy) - RING).abs() } else { f32::MAX };
+                    cover(body.min(tip(0.0)).min(tip(end)) - half)
+                };
+                let (px, py) = (px as i32, py as i32);
+                pic.blend(px, py, mix(look.back, look.frame_color, 0.22), arc(270.0, 1.2));
+                if let Some(level) = level.filter(|l| *l > 0.0) {
+                    pic.blend(px, py, look.gauge, arc(270.0 * level.min(1.0), 2.2));
                 }
-                if view.levels[row].is_some_and(|level| level > 0.0 && turn <= 270.0 * level) {
-                    over(&mut px, look.gauge, ring);
-                }
-                pic.pixels[y * 60 + x] = px.map(|v| v.round() as u8);
             }
         }
+        let ink = if level.is_some() { mix(look.value, WHITE, 0.2) } else { mix(look.back, look.value, 0.45) };
+        if let Some(icon) = icon {
+            paint_icon(&mut pic, icon, ink, centre, 21.0, top);
+        }
         let font = fonts.get(&look);
-        one_line(&mut pic, value, mix(look.value, WHITE, 0.2), font, centre, 34.0, 16.0);
-        one_line(&mut pic, name, mix(look.back, look.value, 0.9), font, (30.0, top as f32 + 72.0), 56.0, 13.0);
+        one_line(&mut pic, value, ink, font, (30.0, y(63.0)), 56.0, 16.0);
+        one_line(&mut pic, name, quiet, font, (30.0, y(79.0)), 56.0, 10.5);
     }
     pic
+}
+
+/// Radius of a volume ring.
+const RING: f32 = 22.0;
+
+/// Draws a line icon into the 90 rows from `top` of a dial strip.
+fn paint_icon(pic: &mut Picture, icon: &icons::Icon, ink: [u8; 3], centre: (f32, f32), size: f32, top: usize) {
+    for y in top..top + 90 {
+        for x in 0..60 {
+            let d = icon.distance((x as f32 + 0.5, y as f32 + 0.5), centre, size, 1.7);
+            pic.blend(x as i32, y as i32, ink, cover(d));
+        }
+    }
 }
 
 /// The key's shape for each kind of frame; the last point repeats the first.
@@ -595,6 +672,21 @@ mod tests {
         v.gauge = Some(0.1);
         let drawn = tile(&v, &mut Fonts::default());
         assert_eq!(drawn.pixels[73 * 90 + 18], RED);
+    }
+
+    #[test]
+    fn picture_keys_have_no_frame() {
+        let path = std::env::temp_dir().join("sc-draw-icon-frame.png");
+        Picture::new(4, 4, [10, 200, 30]).save_png(path.to_str().unwrap()).unwrap();
+        let mut v = view("", Some(path), None, 0);
+        let edges = [(4, 45), (45, 4), (85, 45), (45, 85)];
+        let drawn = tile(&v, &mut Fonts::default());
+        assert!(edges.iter().all(|(x, y)| drawn.pixels[y * 90 + x] == BLACK));
+        // A missile warning still turns the whole key red.
+        v.state = State::Warning;
+        v.lamp = LAMP_FULL;
+        let drawn = tile(&v, &mut Fonts::default());
+        assert!(drawn.pixels[45 * 90 + 6][0] > 100);
     }
 
     #[test]

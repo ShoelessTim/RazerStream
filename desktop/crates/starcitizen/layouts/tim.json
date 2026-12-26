@@ -12,10 +12,10 @@
     { "do": "hold", "keys": "PrintScreen", "light": "AA3700" }
   ],
   "right_dials": [
-    { "label": "Volume", "left": { "do": "tap", "keys": "VolumeDown" }, "right": { "do": "tap", "keys": "VolumeUp" }, "press": { "do": "tap", "keys": "VolumeMute" } },
-    { "label": "Game vol", "left": { "do": "app_volume", "app": "StarCitizen.exe", "step": -2 }, "right": { "do": "app_volume", "app": "StarCitizen.exe", "step": 2 } },
-    { "label": "Discord", "left": { "do": "app_volume", "app": "Discord.exe", "step": -2 }, "right": { "do": "app_volume", "app": "Discord.exe", "step": 2 },
-      "other": { "label": "Music", "left": { "do": "app_volume", "app": "AMPLibraryAgent.exe", "step": -2 }, "right": { "do": "app_volume", "app": "AMPLibraryAgent.exe", "step": 2 } } }
+    { "label": "Volume", "icon": "speaker", "left": { "do": "tap", "keys": "VolumeDown" }, "right": { "do": "tap", "keys": "VolumeUp" }, "press": { "do": "tap", "keys": "VolumeMute" } },
+    { "label": "Game vol", "icon": "game", "left": { "do": "app_volume", "app": "StarCitizen.exe", "step": -2 }, "right": { "do": "app_volume", "app": "StarCitizen.exe", "step": 2 } },
+    { "label": "Discord", "icon": "voice", "left": { "do": "app_volume", "app": "Discord.exe", "step": -2 }, "right": { "do": "app_volume", "app": "Discord.exe", "step": 2 },
+      "other": { "label": "Music", "icon": "music", "left": { "do": "app_volume", "app": "AMPLibraryAgent.exe", "step": -2 }, "right": { "do": "app_volume", "app": "AMPLibraryAgent.exe", "step": 2 } } }
   ],
   "pages": {
     "Flight": {
@@ -34,9 +34,9 @@
         { "label": "Missiles", "icon": "missile", "legend": "ARMED", "danger": true, "do": "toggle", "keys": "Oem5", "shows": "missile_mode" }
       ],
       "dials": [
-        { "label": "Speed lim", "left": { "do": "tap", "keys": "Num2" }, "right": { "do": "tap", "keys": "Num8" } },
-        { "label": "Targets", "left": { "do": "tap", "keys": "Num4" }, "right": { "do": "tap", "keys": "Num6" }, "press": { "do": "hold", "keys": "Num5" } },
-        { "label": "Scan ang", "left": { "do": "wheel", "step": -1 }, "right": { "do": "wheel", "step": 1 }, "press": { "do": "hold", "keys": "V" } }
+        { "label": "Speed lim", "icon": "speed", "left": { "do": "tap", "keys": "Num2" }, "right": { "do": "tap", "keys": "Num8" } },
+        { "label": "Targets", "icon": "target", "left": { "do": "tap", "keys": "Num4" }, "right": { "do": "tap", "keys": "Num6" }, "press": { "do": "hold", "keys": "Num5" } },
+        { "label": "Scan ang", "icon": "scan", "left": { "do": "wheel", "step": -1 }, "right": { "do": "wheel", "step": 1 }, "press": { "do": "hold", "keys": "V" } }
       ]
     },
     "Cargo": {
@@ -55,9 +55,9 @@
         { "label": "Star Map", "icon": "starmap", "do": "hold", "keys": "F2" }
       ],
       "dials": [
-        { "label": "Tractor", "left": { "do": "tap", "keys": "Subtract" }, "right": { "do": "tap", "keys": "Add" } },
-        { "label": "Speed lim", "left": { "do": "tap", "keys": "Num2" }, "right": { "do": "tap", "keys": "Num8" } },
-        { "label": "Targets", "left": { "do": "tap", "keys": "Num4" }, "right": { "do": "tap", "keys": "Num6" }, "press": { "do": "hold", "keys": "Num5" } }
+        { "label": "Tractor", "icon": "tractor", "left": { "do": "tap", "keys": "Subtract" }, "right": { "do": "tap", "keys": "Add" } },
+        { "label": "Speed lim", "icon": "speed", "left": { "do": "tap", "keys": "Num2" }, "right": { "do": "tap", "keys": "Num8" } },
+        { "label": "Targets", "icon": "target", "left": { "do": "tap", "keys": "Num4" }, "right": { "do": "tap", "keys": "Num6" }, "press": { "do": "hold", "keys": "Num5" } }
       ]
     },
     "Mining": {
@@ -76,9 +76,9 @@
         { "label": "Jettison", "icon": "jettison", "do": "hold", "keys": "LAlt+J" }
       ],
       "dials": [
-        { "label": "Laser pwr", "left": { "do": "tap", "keys": "Num3" }, "right": { "do": "tap", "keys": "Num9" }, "press": { "do": "hold", "keys": "Decimal" } },
-        { "label": "Scan ang", "left": { "do": "wheel", "step": -1 }, "right": { "do": "wheel", "step": 1 }, "press": { "do": "same_as_key", "key": 2 } },
-        { "label": "Speed lim", "left": { "do": "tap", "keys": "Num2" }, "right": { "do": "tap", "keys": "Num8" } }
+        { "label": "Laser pwr", "icon": "laser", "left": { "do": "tap", "keys": "Num3" }, "right": { "do": "tap", "keys": "Num9" }, "press": { "do": "hold", "keys": "Decimal" } },
+        { "label": "Scan ang", "icon": "scan", "left": { "do": "wheel", "step": -1 }, "right": { "do": "wheel", "step": 1 }, "press": { "do": "same_as_key", "key": 2 } },
+        { "label": "Speed lim", "icon": "speed", "left": { "do": "tap", "keys": "Num2" }, "right": { "do": "tap", "keys": "Num8" } }
       ]
     },
     "Targeting": {
@@ -97,9 +97,9 @@
         { "label": "Hull", "icon": "hull", "do": "show", "gauge": "hull" }
       ],
       "dials": [
-        { "label": "Targets", "left": { "do": "tap", "keys": "Num4" }, "right": { "do": "tap", "keys": "Num6" }, "press": { "do": "hold", "keys": "Num5" } },
-        { "label": "Missiles", "left": { "do": "tap", "keys": "Semicolon" }, "right": { "do": "tap", "keys": "G" }, "press": { "do": "tap", "keys": "LAlt+G" } },
-        { "label": "Speed lim", "left": { "do": "tap", "keys": "Num2" }, "right": { "do": "tap", "keys": "Num8" } }
+        { "label": "Targets", "icon": "target", "left": { "do": "tap", "keys": "Num4" }, "right": { "do": "tap", "keys": "Num6" }, "press": { "do": "hold", "keys": "Num5" } },
+        { "label": "Missiles", "icon": "missile", "left": { "do": "tap", "keys": "Semicolon" }, "right": { "do": "tap", "keys": "G" }, "press": { "do": "tap", "keys": "LAlt+G" } },
+        { "label": "Speed lim", "icon": "speed", "left": { "do": "tap", "keys": "Num2" }, "right": { "do": "tap", "keys": "Num8" } }
       ]
     },
     "On Foot": {
@@ -118,7 +118,7 @@
         { "label": "Star Map", "icon": "starmap", "do": "hold", "keys": "F2" }
       ],
       "dials": [
-        { "label": "Wheel", "left": { "do": "wheel", "step": -1 }, "right": { "do": "wheel", "step": 1 } },
+        { "label": "Wheel", "icon": "wheel", "left": { "do": "wheel", "step": -1 }, "right": { "do": "wheel", "step": 1 } },
         null,
         null
       ]

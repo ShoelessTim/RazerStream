@@ -64,6 +64,11 @@ Keys are drawn as aircraft push switches in each maker's shape. `icon` picks a
 picture from `src/icons.txt`, `legend` is the word that lights in the lower
 window, `pulse` makes it breathe while on and `danger` lights it red.
 
+A key with a PNG and no label is drawn as the picture alone, with no frame. The
+On Foot pictures are in `design/on-foot`. A dial takes an `icon` from
+`src/icons.txt` too; volumes show it inside a ring. The deck buzzes on touches
+only, since the buttons and dials already click.
+
 A button set to `next_look` tries on each maker's look in turn, naming it at the
 top right, then goes back to following your ship. In the default layout that is
 round button 6, and Escape is button 5.

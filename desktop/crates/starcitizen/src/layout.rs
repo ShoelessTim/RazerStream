@@ -84,6 +84,8 @@ pub enum Pulse {
 #[derive(Debug, Clone, Deserialize)]
 pub struct Dial {
     pub label: String,
+    /// A picture from icons.txt, shown beside the dial.
+    pub icon: Option<String>,
     pub left: Option<Act>,
     pub right: Option<Act>,
     pub press: Option<Act>,
@@ -180,6 +182,12 @@ impl Layout {
                 .flat_map(|d| [&d.left, &d.right, &d.press])
                 .flatten()
                 .collect()
+        }
+        let left = self.pages.values().flat_map(|p| p.dials.iter().flatten());
+        for d in self.right_dials.iter().flatten().flat_map(|d| [Some(d), d.other.as_deref()]).flatten().chain(left) {
+            if let Some(icon) = d.icon.as_ref().filter(|i| crate::icons::find(i).is_none()) {
+                return Err(format!("{}: no icon called {icon:?}", d.label));
+            }
         }
         for d in self.right_dials.iter().flatten() {
             let Some(other) = &d.other else { continue };

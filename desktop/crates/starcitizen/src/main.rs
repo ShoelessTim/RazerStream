@@ -161,8 +161,8 @@ fn drive<P: std::io::Read + std::io::Write>(
             if options.events {
                 say!("{:6.1}s {event:?} on page {}", started.elapsed().as_secs_f32(), engine.page());
             }
-            // A short tap on every press and touch, like the Loupedeck app gave.
-            if matches!(event, Event::Button { pressed: true, .. } | Event::TouchStart { .. }) {
+            // A short tap on every touch. Buttons and dials click by themselves.
+            if matches!(event, Event::TouchStart { .. }) {
                 deck.send(&Command::Vibrate(0x01))?;
             }
             engine.handle(&event, &mut System);
@@ -179,6 +179,7 @@ fn drive<P: std::io::Read + std::io::Write>(
                 match file.map(load_layout) {
                     Some(Ok(l)) => {
                         engine.set_layout(l);
+                        fonts.forget_pictures();
                         first = true;
                         say!("layout reloaded");
                     }
