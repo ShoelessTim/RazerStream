@@ -201,8 +201,18 @@ pub fn tile(view: &TileView, fonts: &mut Fonts) -> Picture {
     };
     let mut pic = Picture::new(90, 90, [0; 3]);
     frame_shape(&mut pic, look.frame, back, frame);
+    let extra = view.gauge.is_some() || view.detail.is_some();
     if let Some(icon) = view.icon.as_deref().and_then(|p| fonts.icon(p)) {
-        if view.label.is_empty() {
+        // Shields, hull and counters keep their reading under the picture.
+        if extra && view.label.is_empty() {
+            icon.draw(&mut pic, 45, 6, 54);
+            if let Some(detail) = &view.detail {
+                label(&mut pic, detail, text, fonts.get(&look), 45, 60..84, 18.0);
+            }
+            if let Some(level) = view.gauge {
+                gauge(&mut pic, view, level, back, frame, 70);
+            }
+        } else if view.label.is_empty() {
             icon.draw(&mut pic, 45, 9, 72);
         } else {
             icon.draw(&mut pic, 45, 10, 48);
@@ -210,7 +220,6 @@ pub fn tile(view: &TileView, fonts: &mut Fonts) -> Picture {
         }
         return pic;
     }
-    let extra = view.gauge.is_some() || view.detail.is_some();
     let lit_bar = matches!(view.state, State::On) && !matches!(look.frame, Frame::StripeBottom) && !extra;
     if lit_bar {
         let Ok(()) = Rectangle::new(Point::new(30, 70), Size::new(30, 4))
@@ -228,24 +237,28 @@ pub fn tile(view: &TileView, fonts: &mut Fonts) -> Picture {
         label(&mut pic, detail, text, fonts.get(&look), 45, 48..68, size);
     }
     if let Some(level) = view.gauge {
-        // A red bar once a shield or the hull is nearly gone.
-        let fill = match view.state {
-            State::Warning => WHITE,
-            _ if level < 0.25 => RED,
-            _ => look.gauge,
-        };
-        let (x, y, w) = (16, 68, 58);
-        let Ok(()) = Rectangle::new(Point::new(x, y), Size::new(w, 7))
-            .into_styled(PrimitiveStyle::with_fill(c(mix(back, frame, 0.3))))
-            .draw(&mut pic);
-        let filled = (level * w as f32).round() as u32;
-        if filled > 0 {
-            let Ok(()) = Rectangle::new(Point::new(x, y), Size::new(filled, 7))
-                .into_styled(PrimitiveStyle::with_fill(c(fill)))
-                .draw(&mut pic);
-        }
+        gauge(&mut pic, view, level, back, frame, 68);
     }
     pic
+}
+
+/// A level bar across the key; red once a shield or the hull is nearly gone.
+fn gauge(pic: &mut Picture, view: &TileView, level: f32, back: [u8; 3], frame: [u8; 3], y: i32) {
+    let fill = match view.state {
+        State::Warning => WHITE,
+        _ if level < 0.25 => RED,
+        _ => view.look.gauge,
+    };
+    let (x, w) = (16, 58);
+    let Ok(()) = Rectangle::new(Point::new(x, y), Size::new(w, 7))
+        .into_styled(PrimitiveStyle::with_fill(c(mix(back, frame, 0.3))))
+        .draw(pic);
+    let filled = (level * w as f32).round() as u32;
+    if filled > 0 {
+        let Ok(()) = Rectangle::new(Point::new(x, y), Size::new(filled, 7))
+            .into_styled(PrimitiveStyle::with_fill(c(fill)))
+            .draw(pic);
+    }
 }
 
 /// One side's dial labels, 60 wide and 270 tall.
@@ -428,6 +441,16 @@ mod tests {
         // A missing file falls back to the plain label.
         let missing = tile(&view("", Some("nope.png".into()), None, 0), &mut Fonts::default());
         assert_ne!(missing.pixels[45 * 90 + 45], [10, 200, 30]);
+    }
+
+    #[test]
+    fn icon_keys_keep_their_shield_bar() {
+        let path = std::env::temp_dir().join("sc-draw-icon-gauge.png");
+        Picture::new(4, 4, [10, 200, 30]).save_png(path.to_str().unwrap()).unwrap();
+        let mut v = view("", Some(path), None, 0);
+        v.gauge = Some(0.1);
+        let drawn = tile(&v, &mut Fonts::default());
+        assert_eq!(drawn.pixels[73 * 90 + 18], RED);
     }
 
     #[test]
