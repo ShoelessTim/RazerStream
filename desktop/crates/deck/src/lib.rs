@@ -1,0 +1,186 @@
+//! Razer Stream Controller driver. Port of RazerStreamKit; see PROTOCOL.md at
+//! the repo root for how each byte was found.
+
+mod frame;
+mod message;
+
+pub use frame::{encode_frame, Reassembler};
+pub use message::{Command, Event};
+
+use std::io::{self, Read, Write};
+use std::time::{Duration, Instant};
+
+pub const VENDOR_ID: u16 = 0x1532;
+pub const PRODUCT_ID: u16 = 0x0D06;
+pub const TILE_SIZE: usize = 90;
+pub const TILE_COLUMNS: usize = 4;
+pub const TILE_COUNT: usize = 12;
+/// The left knob strip takes x 0..60, so the tile grid starts here.
+pub const GRID_X: usize = 60;
+
+// The blank line at the end is mandatory; without it the deck never answers.
+const HANDSHAKE: &[u8] =
+    b"GET /index.html\nHTTP/1.1\nConnection: Upgrade\nUpgrade: websocket\nSec-WebSocket-Key: 123abc\n\n";
+const HANDSHAKE_END: &[u8] = b"\r\n\r\n";
+// A deck still upgraded from an earlier session never replies to the handshake.
+const HANDSHAKE_WAIT: Duration = Duration::from_millis(1500);
+// Back to back image writes overrun the deck's buffer and nothing renders.
+const IMAGE_PACING: Duration = Duration::from_millis(60);
+
+/// Finds the serial port of the first connected Stream Controller.
+pub fn find_port() -> io::Result<String> {
+    serialport::available_ports()?
+        .into_iter()
+        .find(|p| {
+            // macOS lists each device twice; the tty one blocks on open.
+            !p.port_name.starts_with("/dev/tty.")
+                && matches!(&p.port_type, serialport::SerialPortType::UsbPort(u)
+                    if u.vid == VENDOR_ID && u.pid == PRODUCT_ID)
+        })
+        .map(|p| p.port_name)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no Stream Controller found"))
+}
+
+/// An open session with the deck, over a serial port or a test double.
+pub struct Deck<P> {
+    port: P,
+    frames: Reassembler,
+    transaction: u8,
+}
+
+impl Deck<Box<dyn serialport::SerialPort>> {
+    pub fn connect() -> io::Result<Self> {
+        let mut port = serialport::new(find_port()?, 9600)
+            .timeout(Duration::from_millis(100))
+            .open()?;
+        port.write_data_terminal_ready(true)?;
+        Self::open(port)
+    }
+}
+
+impl<P: Read + Write> Deck<P> {
+    pub fn open(mut port: P) -> io::Result<Self> {
+        port.write_all(HANDSHAKE)?;
+        let deadline = Instant::now() + HANDSHAKE_WAIT;
+        let mut reply = Vec::new();
+        let mut frames = Reassembler::default();
+        while Instant::now() < deadline {
+            reply.extend(read_some(&mut port)?);
+            if let Some(at) = reply.windows(4).position(|w| w == HANDSHAKE_END) {
+                // Events can arrive in the same read as the end of the reply.
+                frames.push(&reply[at + HANDSHAKE_END.len()..]);
+                break;
+            }
+        }
+        Ok(Self { port, frames, transaction: 0 })
+    }
+
+    /// Waits briefly for input and returns whatever the deck reported. An error
+    /// means the deck is gone; connect again.
+    pub fn poll(&mut self) -> io::Result<Vec<Event>> {
+        let bytes = read_some(&mut self.port)?;
+        self.frames.push(&bytes);
+        Ok(std::iter::from_fn(|| self.frames.next_payload())
+            .filter_map(|p| Event::parse(&p))
+            .collect())
+    }
+
+    pub fn send(&mut self, command: &Command) -> io::Result<()> {
+        self.write(command)?;
+        if matches!(command, Command::TileImage { .. } | Command::Image { .. }) {
+            // Pixels stay in the buffer until a draw follows.
+            self.write(&Command::Draw)?;
+            std::thread::sleep(IMAGE_PACING);
+        }
+        Ok(())
+    }
+
+    fn write(&mut self, command: &Command) -> io::Result<()> {
+        // Transaction 0 is reserved, so the counter runs 1..=255.
+        self.transaction = self.transaction % 255 + 1;
+        let bytes = encode_frame(&command.encode(self.transaction));
+        self.port.write_all(&bytes)
+    }
+}
+
+fn read_some(port: &mut impl Read) -> io::Result<Vec<u8>> {
+    let mut buf = [0u8; 1024];
+    match port.read(&mut buf) {
+        Ok(0) => Err(io::Error::new(io::ErrorKind::UnexpectedEof, "deck disconnected")),
+        Ok(n) => Ok(buf[..n].to_vec()),
+        Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::Interrupted) => {
+            Ok(Vec::new())
+        }
+        Err(e) => Err(e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::VecDeque;
+
+    #[derive(Default)]
+    struct FakePort {
+        reads: VecDeque<Vec<u8>>,
+        written: Vec<u8>,
+    }
+
+    impl Read for FakePort {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let Some(chunk) = self.reads.pop_front() else {
+                return Err(io::ErrorKind::TimedOut.into());
+            };
+            buf[..chunk.len()].copy_from_slice(&chunk);
+            Ok(chunk.len())
+        }
+    }
+
+    impl Write for FakePort {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.written.extend(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn split_handshake_then_event_in_the_same_read() {
+        let port = FakePort {
+            reads: VecDeque::from([
+                b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: web".to_vec(),
+                b"socket\r\n\r\n\x82\x05\x05\x00\x00\x08\x00".to_vec(),
+            ]),
+            ..Default::default()
+        };
+        let mut deck = Deck::open(port).unwrap();
+        assert!(deck.port.written.ends_with(b"\n\n"));
+        assert_eq!(deck.poll().unwrap(), [Event::Button { id: 8, pressed: true }]);
+    }
+
+    #[test]
+    fn image_is_followed_by_draw() {
+        let mut deck = Deck {
+            port: FakePort::default(),
+            frames: Reassembler::default(),
+            transaction: 254,
+        };
+        deck.send(&Command::TileImage { tile: 0, rgb565: vec![0; 4] }).unwrap();
+        // Transaction 254 is followed by 255, then wraps to 1.
+        let image = encode_frame(&Command::TileImage { tile: 0, rgb565: vec![0; 4] }.encode(255));
+        let draw = encode_frame(&Command::Draw.encode(1));
+        assert_eq!(deck.port.written, [image, draw].concat());
+    }
+
+    #[test]
+    fn end_of_file_means_disconnected() {
+        let mut deck = Deck {
+            port: io::Cursor::new(Vec::new()),
+            frames: Reassembler::default(),
+            transaction: 0,
+        };
+        assert_eq!(deck.poll().unwrap_err().kind(), io::ErrorKind::UnexpectedEof);
+    }
+}

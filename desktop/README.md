@@ -1,0 +1,58 @@
+# RazerStream desktop
+
+The next RazerStream: one app for Windows, macOS and Linux. The shipping Mac app
+is still the Swift one at the repo root; this replaces it once it can do as much.
+
+Working today, as a command line tool:
+
+- `deck` drives the Stream Controller: tiles, button lights, knobs, touch
+- `games` turns a game's live state into twelve tiles; Elite Dangerous is first
+- `rstream-desktop` puts the two together
+
+```sh
+cargo run -- monitor             # print every press, turn and touch
+cargo run -- elite               # show Elite Dangerous on the deck
+cargo run -- preview deck.png    # draw the page to a picture; no deck needed
+```
+
+`elite` and `preview` accept the game's folder as a last argument, for players
+who moved Saved Games.
+
+Pressing a tile does nothing yet. The Elite readings follow community
+documentation of Status.json and have not been checked in the game.
+
+## Star Citizen
+
+`rstream-starcitizen` drives the deck for Star Citizen with no Logitech or
+Loupedeck software: pages of keys and dials from a layout file
+(`crates/starcitizen/layouts/tim.json` is the default), sent as ordinary key
+presses, one per deliberate press. While you fly, the keys take on the colours,
+frame and lettering of the ship's maker, and toggle keys show the ship's real
+state (gear, lights, VTOL, doors, power, quantum, missile warning) from a
+telemetry file on the same PC. The Targeting page adds live shield bars per
+face, hull health, decoy and noise counts, and the round buttons flash red
+while a missile is locked on. Sitting at a ship's controls moves the deck to
+Flight, mining mode moves it to Mining, and a few seconds out of the seat
+moves it to On Foot. Nothing else moves it, and each move happens once, so a
+page picked with a round button stays. It only changes the screen. It never talks to the game and never presses anything on
+its own. Keys marked `unset` in the layout show dimmed until a key is chosen.
+
+Layouts can carry pictures (`icon`, and `icon_on` while lit) and a `pulse`
+colour. The app reads `layout.json` from a "RazerStream Deck" folder on the
+Desktop first, then from its own folder, and reloads it the moment it is
+saved. The Mac app's Game Deck editor (Device menu, Shift-Command-G) opens and
+saves that folder, so a layout built on a Mac reaches the PC through any
+folder sync.
+
+```sh
+cargo run -p starcitizen -- check                 # load the layout, report mistakes
+cargo run -p starcitizen -- preview looks.png     # every ship look; no deck needed
+cargo run -p starcitizen -- run                   # drive the deck (Windows sends keys)
+```
+
+Close the Logitech software first: only one program can hold the deck. Not
+built yet: per-app volume dials (game, Discord), key icons, a target-info
+key (the game's feed does not report targets).
+
+Unofficial; not affiliated with or endorsed by Cloud Imperium Games. It uses no
+game artwork, logos or fonts and no Cloud Imperium SDK code.
