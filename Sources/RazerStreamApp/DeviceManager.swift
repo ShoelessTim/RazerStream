@@ -34,6 +34,8 @@ final class DeviceManager: ObservableObject {
     private var lastPushAt = Date.distantPast
     private let appSwitchMonitor = AppSwitchMonitor()
     let scMonitor = SCLiveMonitor()
+    private var lastSCFace: [Int: OBSFace] = [:]
+    private var scTileTask: Task<Void, Never>?
     weak var store: ProfileStore?
 
     // Runtime control state (not persisted)
@@ -71,6 +73,7 @@ final class DeviceManager: ObservableObject {
             self.pushCurrentPage()
         }
         scMonitor.start()
+        startSCTileClock()
     }
 
     func stop() {
@@ -86,6 +89,7 @@ final class DeviceManager: ObservableObject {
         obsMonitor.stop()
         appSwitchMonitor.stop()
         scMonitor.stop()
+        scTileTask?.cancel()
         device?.close()
         device = nil
         connected = false
@@ -337,8 +341,36 @@ final class DeviceManager: ObservableObject {
             lastOBSFace[index] = face
             return TileRenderer.render(tile, obsFace: face, holdProgress: holdProgress, phase: obsPhase)
         }
+        if let role = tile.scRole {
+            let face = SCFaces.face(for: role, state: scMonitor.state)
+            lastSCFace[index] = face
+            return TileRenderer.render(tile, obsFace: face, holdProgress: nil, phase: 0)
+        }
         let isOn = toggleStates[toggleKey(tile: index)] ?? false
         return TileRenderer.render(tile, toggledOn: isOn)
+    }
+
+    /// Redraws Star Citizen tiles on the current page whose face changed.
+    private func refreshSCTiles() {
+        guard connected, !isDimmed, let store else { return }
+        let page = store.resolvedCurrentPage
+        for (i, tile) in page.tiles.enumerated() {
+            guard let role = tile.scRole else { continue }
+            let face = SCFaces.face(for: role, state: scMonitor.state)
+            guard lastSCFace[i] != face else { continue }
+            pushTile(i)
+        }
+    }
+
+    private func startSCTileClock() {
+        scTileTask?.cancel()
+        scTileTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(2))
+                if Task.isCancelled { return }
+                self?.refreshSCTiles()
+            }
+        }
     }
 
     private func obsFace(for role: OBSTileRole) -> OBSFace {
@@ -757,6 +789,7 @@ final class DeviceManager: ObservableObject {
         ledWriteTask?.cancel()
         lastOBSLEDWrite = [:]
         lastOBSFace = [:]
+        lastSCFace = [:]
         lastPushAt = Date()
         pushTask = Task {
             if choreography {

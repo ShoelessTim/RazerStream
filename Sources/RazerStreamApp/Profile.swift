@@ -156,12 +156,14 @@ struct TileConfig: Codable, Equatable {
     var releaseAction: ControlAction = .none   // toggle-off / momentary-release
     var mode: ControlMode = .tap
     var obsRole: OBSTileRole? = nil   // OBS page tile: overrides label, icon, action and mode
+    var scRole: SCTileRole? = nil     // Star Citizen status tile: drawn from the live game state
 
     init(label: String = "", colorHex: String = "333333", sfSymbol: String? = nil,
          altSymbol: String? = nil, imagePath: String? = nil, iconTint: Bool = false,
          liveContent: LiveContent = .none, diskSpaceVolume: String = "/",
          action: ControlAction = .none, releaseAction: ControlAction = .none,
-         mode: ControlMode = .tap, obsRole: OBSTileRole? = nil) {
+         mode: ControlMode = .tap, obsRole: OBSTileRole? = nil, scRole: SCTileRole? = nil) {
+        self.scRole = scRole
         self.label = label
         self.colorHex = colorHex
         self.sfSymbol = sfSymbol
@@ -180,6 +182,7 @@ struct TileConfig: Codable, Equatable {
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         obsRole = try c.decodeIfPresent(OBSTileRole.self, forKey: .obsRole)
+        scRole = try c.decodeIfPresent(SCTileRole.self, forKey: .scRole)
         label = try c.decodeIfPresent(String.self, forKey: .label) ?? ""
         colorHex = try c.decodeIfPresent(String.self, forKey: .colorHex) ?? "333333"
         sfSymbol = try c.decodeIfPresent(String.self, forKey: .sfSymbol)
@@ -308,6 +311,20 @@ extension Page {
         for (index, indicator) in lights {
             page.buttons[index] = ButtonConfig(ledSource: .obs(indicator))
         }
+        return page
+    }
+}
+
+extension Page {
+    /// Ship status page: tiles take their colours from the flown ship's manufacturer.
+    static func scTemplate() -> Page {
+        var page = Page(name: "Ship status")
+        let roles: [SCTileRole] = [
+            .ship, .hull, .shields, .quantum,
+            .gear, .lights, .power, .masterMode,
+            .fuelH, .fuelQ, .cash,
+        ]
+        for (i, role) in roles.enumerated() { page.tiles[i] = TileConfig(scRole: role) }
         return page
     }
 }
@@ -713,6 +730,11 @@ final class ProfileStore: ObservableObject {
     /// desktop audio on the top knobs; status lights on the right-hand buttons.
     func addOBSPage() {
         updateActive { $0.pages.append(Page.obsTemplate()) }
+        currentPageIndex = activeProfile.pages.count - 1
+    }
+
+    func addSCPage() {
+        updateActive { $0.pages.append(Page.scTemplate()) }
         currentPageIndex = activeProfile.pages.count - 1
     }
 

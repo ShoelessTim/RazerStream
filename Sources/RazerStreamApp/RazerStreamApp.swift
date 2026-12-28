@@ -111,6 +111,11 @@ struct RazerStreamApp: App {
                     deviceManager.pushCurrentPage()
                 }
 
+                Button("Add Ship Status Page") {
+                    store.addSCPage()
+                    deviceManager.pushCurrentPage()
+                }
+
                 Button("Redraw Page on Device") {
                     deviceManager.pushCurrentPage()
                 }

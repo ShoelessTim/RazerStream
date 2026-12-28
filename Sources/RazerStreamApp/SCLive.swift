@@ -1,4 +1,5 @@
 import Foundation
+import OBSKit
 
 // Live Star Citizen state, read from the same Firebase relay slot the phone
 // app uses (users/<uid>/live). Read-only for now. Personal use only: CIG's
@@ -15,6 +16,18 @@ struct SCLiveState: Equatable {
     var location: String?
     var cash: Int?
     var updatedMs: Int64?
+    // Added by the relay as the PC side learns them; all optional.
+    var gear: String?
+    var lights: Bool?
+    var qt: String?
+    var qtSpool: Double?
+    var shieldsOn: Bool?
+    var powerOn: Bool?
+    var wpnOn: Bool?
+    var thrOn: Bool?
+    var masterMode: String?
+    var vtol: Bool?
+    var doorsOpen: Bool?
 
     var manufacturer: SCManufacturer { .from(className: shipClass) }
 
@@ -25,6 +38,12 @@ struct SCLiveState: Equatable {
     }
 
     init() {}
+
+    private static func text(_ v: Any?) -> String? {
+        if let s = v as? String { return s }
+        if let n = v as? NSNumber { return n.stringValue }
+        return nil
+    }
 
     init(json: [String: Any]) {
         let ship = json["ship"] as? [String: Any] ?? [:]
@@ -38,6 +57,17 @@ struct SCLiveState: Equatable {
         location = json["loc"] as? String
         cash = (json["cash"] as? NSNumber)?.intValue
         updatedMs = (json["t"] as? NSNumber)?.int64Value
+        gear = Self.text(ship["gear"])
+        lights = ship["lights"] as? Bool
+        qt = ship["qt"] as? String
+        qtSpool = (ship["qtSpool"] as? NSNumber)?.doubleValue
+        shieldsOn = ship["shieldsOn"] as? Bool
+        powerOn = ship["powerOn"] as? Bool
+        wpnOn = ship["wpnOn"] as? Bool
+        thrOn = ship["thrOn"] as? Bool
+        masterMode = ship["masterMode"] as? String
+        vtol = ship["vtol"] as? Bool
+        doorsOpen = ship["doorsOpen"] as? Bool
     }
 }
 
@@ -135,6 +165,66 @@ final class SCLiveMonitor: ObservableObject {
         if m != lastManufacturer {
             lastManufacturer = m
             onManufacturerChange?(m)
+        }
+    }
+}
+
+// MARK: - Tiles
+
+/// A status tile fed by the live game state. Assigned per tile like an OBS role.
+enum SCTileRole: String, Codable, CaseIterable, Hashable {
+    case ship, hull, shields, fuelH, fuelQ, gear, lights, quantum, power, masterMode, cash
+
+    var displayName: String {
+        switch self {
+        case .ship:       return "Ship"
+        case .hull:       return "Hull"
+        case .shields:    return "Shields"
+        case .fuelH:      return "H2 fuel"
+        case .fuelQ:      return "QT fuel"
+        case .gear:       return "Landing gear"
+        case .lights:     return "Lights"
+        case .quantum:    return "Quantum"
+        case .power:      return "Power"
+        case .masterMode: return "Mode"
+        case .cash:       return "aUEC"
+        }
+    }
+}
+
+enum SCFaces {
+    /// Builds the tile face for a role. Unknown values show a dash in the
+    /// dim neutral colour rather than guessing; a stale feed shows OFFLINE.
+    static func face(for role: SCTileRole, state: SCLiveState, now: Date = Date()) -> OBSFace {
+        let t = state.manufacturer.theme
+        guard state.isFresh(now: now) else {
+            return OBSFace(title: role.displayName, value: "OFFLINE", colorHex: "1C1C1C", icon: nil)
+        }
+        func pct(_ v: Double?) -> String { v.map { "\(Int((min(max($0, 0), 1) * 100).rounded()))%" } ?? "-" }
+        func level(_ v: Double?) -> String {
+            guard let v else { return t.base }
+            return v < 0.25 ? t.bad : (v < 0.5 ? t.warn : t.base)
+        }
+        func flag(_ v: Bool?, on: String, off: String) -> OBSFace {
+            switch v {
+            case .some(true):  return OBSFace(title: role.displayName, value: on, colorHex: t.accent)
+            case .some(false): return OBSFace(title: role.displayName, value: off, colorHex: t.base)
+            case .none:        return OBSFace(title: role.displayName, value: "-", colorHex: t.base)
+            }
+        }
+        switch role {
+        case .ship:       return OBSFace(title: state.manufacturer.displayName, value: state.shipName ?? "-", colorHex: t.accent)
+        case .hull:       return OBSFace(title: "Hull", value: pct(state.hull), colorHex: level(state.hull))
+        case .shields:    return OBSFace(title: "Shields", value: pct(state.shields), colorHex: level(state.shields))
+        case .fuelH:      return OBSFace(title: "H2 fuel", value: pct(state.fuelH), colorHex: level(state.fuelH))
+        case .fuelQ:      return OBSFace(title: "QT fuel", value: pct(state.fuelQ), colorHex: level(state.fuelQ))
+        case .gear:       return OBSFace(title: "Gear", value: state.gear?.uppercased() ?? "-", colorHex: t.base)
+        case .lights:     return flag(state.lights, on: "ON", off: "OFF")
+        case .quantum:    return OBSFace(title: "Quantum", value: state.qt?.uppercased() ?? "-",
+                                         colorHex: (state.qt ?? "").lowercased().contains("idle") || state.qt == nil ? t.base : t.accent)
+        case .power:      return flag(state.powerOn, on: "ON", off: "OFF")
+        case .masterMode: return OBSFace(title: "Mode", value: state.masterMode?.uppercased() ?? "-", colorHex: t.base)
+        case .cash:       return OBSFace(title: "aUEC", value: state.cash.map { $0.formatted() } ?? "-", colorHex: t.base)
         }
     }
 }
