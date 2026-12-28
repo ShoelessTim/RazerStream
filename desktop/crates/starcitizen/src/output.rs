@@ -49,6 +49,17 @@ impl Output for System {
     fn pause(&mut self, time: Duration) {
         std::thread::sleep(time);
     }
+
+    fn focused(&mut self) -> String {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW};
+        // SAFETY: a plain query; the buffer is as long as the length given.
+        unsafe {
+            let window = GetForegroundWindow();
+            let mut title = [0u16; 128];
+            let len = GetWindowTextW(window, title.as_mut_ptr(), title.len() as i32);
+            String::from_utf16_lossy(&title[..len.max(0) as usize])
+        }
+    }
 }
 
 #[cfg(windows)]

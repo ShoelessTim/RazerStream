@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Older than this, the feed has stopped and the deck goes back to counting.
-pub const STALE: Duration = Duration::from_secs(10);
+pub const STALE: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -121,6 +121,16 @@ impl Ship {
             Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0),
             Some(Value::Bool(b)) => f64::from(u8::from(*b)),
             _ => 0.0,
+        }
+    }
+
+    /// Whether the feed can say anything about this signal. The feed leaves out
+    /// zero and false values, so a missing field means off for most signals;
+    /// but a missing transformation is unspecified, not stowed.
+    pub fn reports(&self, signal: Signal) -> bool {
+        match signal {
+            Signal::Transformation => self.fields.contains_key("vehicle.state.flight.state.transformation"),
+            _ => true,
         }
     }
 
