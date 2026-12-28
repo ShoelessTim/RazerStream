@@ -48,7 +48,7 @@
         { "label": "Shields", "do": "toggle", "keys": "O", "shows": "shields" },
         { "label": "Weapons", "do": "toggle", "keys": "P", "shows": "weapons" },
         { "label": "Quantum", "do": "toggle", "keys": "Num7", "shows": "nav_mode" },
-        { "label": "Tractor Arm", "do": "either", "off": "LAlt+P", "on": "LAlt+I" },
+        { "label": "Tractor Arm", "do": "either", "off": "LAlt+P", "on": "LAlt+I", "shows": "transformation" },
         null,
         { "label": "mobiGlas", "do": "hold", "keys": "F1" },
         { "label": "Star Map", "do": "hold", "keys": "F2" }
