@@ -11,7 +11,7 @@ use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// Older than this, the feed has stopped and the deck goes back to counting.
-pub const STALE: Duration = Duration::from_secs(10);
+pub const STALE: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -26,6 +26,8 @@ pub enum Signal {
     Shields,
     Weapons,
     DoorsOpen,
+    /// The ship's transformation state (for example a tractor arm deployed).
+    Transformation,
     MiningMode,
     ScanMode,
     MissileMode,
@@ -122,6 +124,16 @@ impl Ship {
         }
     }
 
+    /// Whether the feed can say anything about this signal. The feed leaves out
+    /// zero and false values, so a missing field means off for most signals;
+    /// but a missing transformation is unspecified, not stowed.
+    pub fn reports(&self, signal: Signal) -> bool {
+        match signal {
+            Signal::Transformation => self.fields.contains_key("vehicle.state.flight.state.transformation"),
+            _ => true,
+        }
+    }
+
     pub fn shows(&self, signal: Signal) -> bool {
         // Deploying counts as down and retracting as up, so the light leads
         // the animation.
@@ -136,6 +148,7 @@ impl Ship {
             Signal::Engines => self.num("vehicle.state.power.engines") > 0.0,
             Signal::Shields => self.num("vehicle.state.power.shield_generators") > 0.0,
             Signal::Weapons => self.num("vehicle.state.power.weapons") > 0.0,
+            Signal::Transformation => deployed("vehicle.state.flight.state.transformation"),
             Signal::DoorsOpen => self.num("vehicle.state.doors.open_state") as i64 == 1,
             Signal::MissileMode => operator == 5,
             Signal::GunMode => operator == 3,
@@ -252,6 +265,18 @@ mod tests {
         assert!(ship.shows(Signal::MissileIncoming));
         // Missing means zero: VTOL retracted, engines off.
         assert!(!ship.shows(Signal::Vtol) && !ship.shows(Signal::Engines) && !ship.shows(Signal::NavMode));
+    }
+
+    #[test]
+    fn transformation_follows_the_feed() {
+        let (path, now) = write(
+            r#"{"t":1000000.5,"vehicle.state.class_name":"DRAK_Vulture","vehicle.state.flight.state.transformation":3,"x":1}"#,
+        );
+        assert!(read(&path, now).unwrap().shows(Signal::Transformation));
+        let (path, now) = write(
+            r#"{"t":1000000.5,"vehicle.state.class_name":"DRAK_Vulture","vehicle.state.flight.state.transformation":1,"xyz":1}"#,
+        );
+        assert!(!read(&path, now).unwrap().shows(Signal::Transformation));
     }
 
     #[test]

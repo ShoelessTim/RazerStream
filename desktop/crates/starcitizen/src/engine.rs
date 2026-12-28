@@ -2,6 +2,7 @@
 //! one way: game state only ever changes how keys look, never what is sent.
 
 use crate::draw::LAMP_FULL;
+use crate::feed::Signal;
 use crate::feed::{Mode, Seen, Ship};
 use crate::keys::{Code, Stroke};
 use crate::layout::{hex, is_picture, Act, Key, Layout, Pulse};
@@ -16,7 +17,16 @@ const LOOK_LINGERS: Duration = Duration::from_secs(5);
 /// Out of the seat this long before the deck moves to the on-foot page, so a
 /// short gap in the feed while flying never moves it.
 const ON_FOOT_AFTER: Duration = Duration::from_secs(3);
-const TAP: Duration = Duration::from_millis(40);
+/// How long a key stays down. Star Citizen reads its input once per frame, so
+/// a press shorter than a slow frame can be missed.
+const TAP: Duration = Duration::from_millis(120);
+/// Between one key of a chord going down and the next, so a modifier is
+/// already registered when the key arrives.
+const CHORD_GAP: Duration = Duration::from_millis(60);
+/// A pressed key shows its expected state at once. If the feed has not
+/// answered by then, the feed's state wins again. The game sometimes sends
+/// frames six seconds apart, so this is longer than that.
+const WAITING: Duration = Duration::from_secs(10);
 
 /// Where key presses go: the operating system, or a test's notebook.
 pub trait Output {
@@ -24,6 +34,10 @@ pub trait Output {
     fn wheel(&mut self, clicks: i32);
     fn app_volume(&mut self, app: &str, step: i32);
     fn pause(&mut self, time: Duration);
+    /// The title of the window that has focus, for the press log.
+    fn focused(&mut self) -> String {
+        String::new()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +119,22 @@ pub struct Engine {
     /// None until the feed has said either way.
     seated: Option<bool>,
     on_foot_since: Option<Instant>,
+    /// The latest time the feed loop gave us; keys waiting on the feed use it.
+    clock: Instant,
+    /// Keys pressed whose state the feed has not yet confirmed.
+    waiting: HashMap<(String, usize), Waiting>,
+}
+
+/// A press whose effect the feed has not shown yet.
+#[derive(Debug, Clone)]
+struct Waiting {
+    signal: Signal,
+    /// What the feed said when the key was pressed.
+    before: bool,
+    /// What the key shows meanwhile: the opposite of `before`.
+    expected: bool,
+    since: Instant,
+    label: String,
 }
 
 impl Engine {
@@ -127,6 +157,8 @@ impl Engine {
             touched: None,
             seated: None,
             on_foot_since: None,
+            clock: Instant::now(),
+            waiting: HashMap::new(),
         }
     }
 
@@ -179,6 +211,7 @@ impl Engine {
 
     /// Takes a ship reading; None when there is no fresh ship.
     pub fn set_ship(&mut self, ship: Option<Ship>, now: Instant) {
+        self.clock = now;
         if let Some(s) = &ship {
             self.look = looks::for_ship(&s.class_name, &s.manufacturer);
             self.look_seen = Some(now);
@@ -199,6 +232,7 @@ impl Engine {
             self.look = looks::NEUTRAL;
         }
         self.ship = ship;
+        self.settle();
     }
 
     fn follow(&mut self, what: &str) {
@@ -316,26 +350,47 @@ impl Engine {
     }
 
     fn run(&mut self, act: &Act, key: Option<(usize, &Key)>, holder: Holder, out: &mut impl Output) {
+        if let Some((index, k)) = key {
+            let shown = self.lit(index, k);
+            let feed = self.feed_state(k).map(|(_, v)| v);
+            eprintln!(
+                "press ms={} page={:?} key={} act={:?} focus={:?} shown_before={} feed_before={:?}",
+                wall_ms(),
+                self.page,
+                index + 1,
+                act,
+                out.focused(),
+                shown,
+                feed
+            );
+        }
         match act {
             Act::Tap { keys } => tap(&parse(keys), out),
             Act::Hold { keys } => {
                 let stroke = parse(keys);
-                for &c in &stroke.0 {
-                    out.key(c, true);
-                }
+                press(&stroke, out);
                 // A second finger on the same control releases the first.
                 if let Some(old) = self.held.insert(holder, stroke) {
                     release(&old, out);
                 }
             }
             Act::Toggle { keys } => {
+                let shown = key.is_some_and(|(i, k)| self.lit(i, k));
                 tap(&parse(keys), out);
                 self.flip(key);
+                self.expect(key, shown);
             }
             Act::Either { off, on } => {
+                // Until the feed answers, the last press may not have landed
+                // yet, so a second one could send the wrong key: leave it.
+                if key.is_some_and(|(i, _)| self.waiting.contains_key(&(self.page.clone(), i))) {
+                    eprintln!("ignored: still waiting for the game to answer the last press");
+                    return;
+                }
                 let lit = key.is_some_and(|(i, k)| self.lit(i, k));
                 tap(&parse(if lit { on } else { off }), out);
                 self.flip(key);
+                self.expect(key, lit);
             }
             Act::Wheel { step } => out.wheel(*step),
             Act::AppVolume { app, step } => out.app_volume(app, *step),
@@ -346,6 +401,62 @@ impl Engine {
             Act::SameAsKey { key: n } => self.press_key(n - 1, holder, out),
             Act::Unset | Act::Show => {}
         }
+    }
+
+    /// The signal a key follows and what the feed says about it right now.
+    /// None when there is no ship, or the feed is silent about this signal.
+    fn feed_state(&self, key: &Key) -> Option<(Signal, bool)> {
+        let signal = key.shows.filter(|s| !Ship::is_warning(*s))?;
+        let ship = self.ship.as_ref().filter(|s| s.reports(signal))?;
+        Some((signal, ship.shows(signal)))
+    }
+
+    /// After a press on a key that follows the feed: show the state it should
+    /// reach straight away, until the feed answers or WAITING runs out.
+    fn expect(&mut self, key: Option<(usize, &Key)>, shown_before: bool) {
+        let Some((index, key)) = key else { return };
+        let Some((signal, actual)) = self.feed_state(key) else { return };
+        self.waiting.insert(
+            (self.page.clone(), index),
+            Waiting {
+                signal,
+                before: actual,
+                expected: !shown_before,
+                since: self.clock,
+                label: key.label.clone(),
+            },
+        );
+    }
+
+    /// Ends the wait of every key whose feed state changed, or that has waited
+    /// long enough, and logs which it was.
+    fn settle(&mut self) {
+        let ship = self.ship.as_ref();
+        let clock = self.clock;
+        self.waiting.retain(|(page, index), w| {
+            let waited = clock.saturating_duration_since(w.since);
+            let now = ship.filter(|s| s.reports(w.signal)).map(|s| s.shows(w.signal));
+            let changed = now.is_some_and(|n| n != w.before);
+            if changed {
+                eprintln!(
+                    "settled page={page:?} key={} {:?} feed {}->{} after {} ms",
+                    index + 1,
+                    w.label,
+                    w.before,
+                    now.unwrap_or(w.before),
+                    waited.as_millis()
+                );
+            } else if waited >= WAITING {
+                eprintln!(
+                    "no change page={page:?} key={} {:?} feed stayed {:?} for {} ms (press missed or game slow)",
+                    index + 1,
+                    w.label,
+                    now,
+                    waited.as_millis()
+                );
+            }
+            !(changed || waited >= WAITING)
+        });
     }
 
     fn release(&mut self, holder: Holder, out: &mut impl Output) {
@@ -374,9 +485,12 @@ impl Engine {
     }
 
     fn lit(&self, index: usize, key: &Key) -> bool {
-        match (key.shows, &self.ship) {
-            (Some(signal), Some(ship)) if !Ship::is_warning(signal) => ship.shows(signal),
-            _ => self.counted_on(index),
+        if let Some(w) = self.waiting.get(&(self.page.clone(), index)) {
+            return w.expected;
+        }
+        match self.feed_state(key) {
+            Some((_, on)) => on,
+            None => self.counted_on(index),
         }
     }
 
@@ -523,12 +637,26 @@ fn parse(keys: &str) -> Stroke {
     Stroke::parse(keys).expect("layout keys are checked on load")
 }
 
-fn tap(stroke: &Stroke, out: &mut impl Output) {
-    for &c in &stroke.0 {
+/// Presses the keys of a chord in order, a short gap apart.
+fn press(stroke: &Stroke, out: &mut impl Output) {
+    for (i, &c) in stroke.0.iter().enumerate() {
+        if i > 0 {
+            out.pause(CHORD_GAP);
+        }
         out.key(c, true);
     }
+}
+
+fn tap(stroke: &Stroke, out: &mut impl Output) {
+    press(stroke, out);
     out.pause(TAP);
     release(stroke, out);
+}
+
+fn wall_ms() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis())
 }
 
 fn release(stroke: &Stroke, out: &mut impl Output) {
@@ -821,6 +949,67 @@ mod tests {
         e.handle(&Event::Button { id: 9, pressed: true }, &mut n);
         e.handle(&touch(0, true), &mut n);
         assert_eq!(n.0, ["38v", "16v", "16^", "38^"]); // open, so LAlt+U
+    }
+
+    #[test]
+    fn a_pressed_key_shows_its_state_then_the_feed_decides() {
+        let (mut e, mut n) = (engine(), Notebook::default());
+        let t0 = Instant::now();
+        let json = r#"{"t":1000000,"vehicle.state.class_name":"ARGO_RAFT"}"#; // gear up
+        e.set_ship(ship(json), t0);
+        e.show_page("Flight").unwrap();
+        assert_eq!(e.tile(1).unwrap().state, State::Off);
+        e.handle(&touch(1, true), &mut n);
+        assert_eq!(n.0, ["31v", "31^"]); // N
+        // Lit straight away, before the game has answered.
+        assert_eq!(e.tile(1).unwrap().state, State::On);
+        e.set_ship(ship(json), t0 + Duration::from_secs(6));
+        assert_eq!(e.tile(1).unwrap().state, State::On);
+        // Nothing changed for a long time: the press did not land.
+        e.set_ship(ship(json), t0 + Duration::from_secs(11));
+        assert_eq!(e.tile(1).unwrap().state, State::Off);
+    }
+
+    #[test]
+    fn the_feed_answering_ends_the_wait() {
+        let (mut e, mut n) = (engine(), Notebook::default());
+        let t0 = Instant::now();
+        e.set_ship(ship(r#"{"t":1000000,"vehicle.state.class_name":"ARGO_RAFT"}"#), t0);
+        e.show_page("Flight").unwrap();
+        e.handle(&touch(1, true), &mut n);
+        e.set_ship(
+            ship(r#"{"t":1000000,"vehicle.state.class_name":"ARGO_RAFT","vehicle.state.flight.state.gear":3}"#),
+            t0 + Duration::from_secs(1),
+        );
+        assert_eq!(e.tile(1).unwrap().state, State::On);
+        // Gear comes back up in the game: the key follows it.
+        e.set_ship(ship(r#"{"t":1000000,"vehicle.state.class_name":"ARGO_RAFT"}"#), t0 + Duration::from_secs(2));
+        assert_eq!(e.tile(1).unwrap().state, State::Off);
+    }
+
+    #[test]
+    fn a_second_press_on_an_either_key_waits_for_the_game() {
+        let (mut e, mut n) = (engine(), Notebook::default());
+        e.set_ship(ship(r#"{"t":1000000,"vehicle.state.class_name":"ARGO_RAFT"}"#), Instant::now());
+        e.handle(&Event::Button { id: 9, pressed: true }, &mut n); // Cargo
+        e.handle(&touch(0, true), &mut n);
+        let first = n.0.len();
+        assert!(first > 0);
+        e.handle(&touch(0, true), &mut n);
+        assert_eq!(n.0.len(), first); // nothing more sent
+    }
+
+    #[test]
+    fn a_missing_transformation_does_not_claim_a_state() {
+        let mut e = engine();
+        e.set_ship(ship(r#"{"t":1000000,"vehicle.state.class_name":"DRAK_Vulture"}"#), Instant::now());
+        e.show_page("Cargo").unwrap();
+        let arm = e.layout.pages["Cargo"].keys.iter().position(|k| k.as_ref().is_some_and(|k| k.label == "Tractor Arm")).unwrap();
+        // No transformation field: the remembered press count shows, not "stowed".
+        assert_eq!(e.tile(arm).unwrap().state, State::Off);
+        let mut n = Notebook::default();
+        e.handle(&touch(arm as u16, true), &mut n);
+        assert_eq!(e.tile(arm).unwrap().state, State::On);
     }
 
     #[test]
