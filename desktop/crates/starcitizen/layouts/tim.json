@@ -49,7 +49,7 @@
         { "label": "Shields", "icon": "shield", "legend": "POWER", "do": "toggle", "keys": "O", "shows": "shields" },
         { "label": "Weapons", "icon": "guns", "legend": "POWER", "do": "toggle", "keys": "P", "shows": "weapons" },
         { "label": "Quantum", "icon": "quantum", "legend": "MODE", "do": "toggle", "keys": "Num7", "shows": "nav_mode" },
-        { "label": "Tractor Arm", "icon": "tractor", "legend": "DEPLOYED", "legend_off": "STOWED", "do": "either", "off": "LAlt+P", "on": "LAlt+I" },
+        { "label": "Tractor Arm", "icon": "tractor", "legend": "DEPLOYED", "legend_off": "STOWED", "do": "either", "off": "LAlt+P", "on": "LAlt+I", "shows": "transformation" },
         null,
         { "label": "mobiGlas", "icon": "mobiglas", "do": "hold", "keys": "F1" },
         { "label": "Star Map", "icon": "starmap", "do": "hold", "keys": "F2" }

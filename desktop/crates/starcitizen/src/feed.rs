@@ -26,6 +26,8 @@ pub enum Signal {
     Shields,
     Weapons,
     DoorsOpen,
+    /// The ship's transformation state (for example a tractor arm deployed).
+    Transformation,
     MiningMode,
     ScanMode,
     MissileMode,
@@ -136,6 +138,7 @@ impl Ship {
             Signal::Engines => self.num("vehicle.state.power.engines") > 0.0,
             Signal::Shields => self.num("vehicle.state.power.shield_generators") > 0.0,
             Signal::Weapons => self.num("vehicle.state.power.weapons") > 0.0,
+            Signal::Transformation => deployed("vehicle.state.flight.state.transformation"),
             Signal::DoorsOpen => self.num("vehicle.state.doors.open_state") as i64 == 1,
             Signal::MissileMode => operator == 5,
             Signal::GunMode => operator == 3,
@@ -252,6 +255,18 @@ mod tests {
         assert!(ship.shows(Signal::MissileIncoming));
         // Missing means zero: VTOL retracted, engines off.
         assert!(!ship.shows(Signal::Vtol) && !ship.shows(Signal::Engines) && !ship.shows(Signal::NavMode));
+    }
+
+    #[test]
+    fn transformation_follows_the_feed() {
+        let (path, now) = write(
+            r#"{"t":1000000.5,"vehicle.state.class_name":"DRAK_Vulture","vehicle.state.flight.state.transformation":3,"x":1}"#,
+        );
+        assert!(read(&path, now).unwrap().shows(Signal::Transformation));
+        let (path, now) = write(
+            r#"{"t":1000000.5,"vehicle.state.class_name":"DRAK_Vulture","vehicle.state.flight.state.transformation":1,"xyz":1}"#,
+        );
+        assert!(!read(&path, now).unwrap().shows(Signal::Transformation));
     }
 
     #[test]
