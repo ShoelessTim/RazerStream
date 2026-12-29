@@ -39,12 +39,26 @@ impl Output for System {
     }
 
     fn app_volume(&mut self, app: &str, step: i32) {
-        // Per-app volume needs the Windows audio session API; not built yet.
-        let _ = (app, step);
+        match crate::volume::change(app, step) {
+            Ok(Some(_)) => {}
+            Ok(None) => eprintln!("{app} has made no sound yet, so it has no volume to change"),
+            Err(e) => eprintln!("{e}"),
+        }
     }
 
     fn pause(&mut self, time: Duration) {
         std::thread::sleep(time);
+    }
+
+    fn focused(&mut self) -> String {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowTextW};
+        // SAFETY: a plain query; the buffer is as long as the length given.
+        unsafe {
+            let window = GetForegroundWindow();
+            let mut title = [0u16; 128];
+            let len = GetWindowTextW(window, title.as_mut_ptr(), title.len() as i32);
+            String::from_utf16_lossy(&title[..len.max(0) as usize])
+        }
     }
 }
 
