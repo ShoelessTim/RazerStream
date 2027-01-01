@@ -43,6 +43,14 @@ impl Picture {
         Picture { width, height, pixels: vec![fill; width * height] }
     }
 
+    /// Drains the colour and half the light.
+    fn grey(&mut self) {
+        for p in &mut self.pixels {
+            let [r, g, b] = p.map(f32::from);
+            *p = [((0.3 * r + 0.59 * g + 0.11 * b) * 0.55) as u8; 3];
+        }
+    }
+
     pub fn rgb565(&self) -> Vec<u8> {
         self.pixels
             .iter()
@@ -214,13 +222,22 @@ fn shaded(color: [u8; 3], amount: f32) -> [u8; 3] {
 
 /// An aircraft push switch in the maker's shape: a bezel, a window with the
 /// icon and name, and below it a legend that lights when the system is on.
-/// Only lit keys are bright; the rest stay quiet, as in a dark cockpit.
+/// Only lit keys are bright; the rest stay quiet, as in a dark cockpit. One
+/// that cannot know its state has no colour at all.
 pub fn tile(view: &TileView, fonts: &mut Fonts) -> Picture {
+    let mut pic = painted(view, fonts);
+    if view.state == State::Unknown {
+        pic.grey();
+    }
+    pic
+}
+
+fn painted(view: &TileView, fonts: &mut Fonts) -> Picture {
     let look = view.look;
     let warning = view.state == State::Warning;
     let plain = view.state == State::Plain;
     let lamp = match view.state {
-        State::Plain | State::Unset => 0.0,
+        State::Plain | State::Unset | State::Unknown => 0.0,
         _ => f32::from(view.lamp.min(LAMP_FULL)) / f32::from(LAMP_FULL),
     };
     let (mut frame, mut value, mut gauge, mut back) = (look.frame_color, look.value, look.gauge, look.back);

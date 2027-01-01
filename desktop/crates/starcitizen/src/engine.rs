@@ -1,6 +1,7 @@
 //! Turns deck input into key presses and decides what each key shows. It is
 //! one way: game state only ever changes how keys look, never what is sent.
 
+use crate::alerts::{Alert, Watch};
 use crate::draw::LAMP_FULL;
 use crate::feed::Signal;
 use crate::feed::{Mode, Seen, Ship};
@@ -28,6 +29,19 @@ const CHORD_GAP: Duration = Duration::from_millis(60);
 /// answered by then, the feed's state wins again. The game sometimes sends
 /// frames six seconds apart, so this is longer than that.
 const WAITING: Duration = Duration::from_secs(10);
+/// A gap in the feed this short keeps the last reading.
+const READING_LINGERS: Duration = Duration::from_secs(2);
+/// A reading that ignores this many presses in a row is not believed until it
+/// moves. Some ships report one value for ever, such as doors always open.
+const IGNORED: u8 = 2;
+/// The game does not turn the page this soon after a touch, so a key never
+/// changes under a finger.
+const HANDS_OFF: Duration = Duration::from_secs(4);
+/// On the ground, or off it, this long before the page follows, so a bounce
+/// turns it once.
+const SETTLED: Duration = Duration::from_secs(2);
+/// This long without fire before the deck goes back to the page it left.
+const CALM: Duration = Duration::from_secs(15);
 
 /// Where key presses go: the operating system, or a test's notebook.
 pub trait Output {
@@ -48,6 +62,8 @@ pub enum State {
     On,
     Off,
     Warning,
+    /// A key that follows the game, while the game does not say.
+    Unknown,
     /// No key bound yet.
     Unset,
 }
@@ -106,9 +122,18 @@ enum Holder {
 pub struct Presses {
     /// Keys the feed cannot show, lit by counting presses. Kept by what the
     /// key sends, so the same switch agrees on every page that has it.
-    counted: HashMap<String, bool>,
+    counted: HashMap<String, Counted>,
+    /// How many presses in a row each reading has ignored.
+    ignored: HashMap<Signal, u8>,
     /// Keys pressed whose state the feed has not yet confirmed, kept the same way.
     waiting: HashMap<String, Waiting>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Counted {
+    on: bool,
+    /// Pressed at a ship's controls, so it is forgotten on leaving them.
+    seated: bool,
 }
 
 /// One deck: the page it is on and what its keys show.
@@ -138,6 +163,20 @@ pub struct Engine {
     /// None until the feed has said either way.
     seated: Option<bool>,
     on_foot_since: Option<Instant>,
+    ship_seen: Option<Instant>,
+    /// The feed has worked since the app started.
+    seen_feed: bool,
+    /// Resting on a surface, and a change to that which has not lasted yet.
+    landed: Option<bool>,
+    landing: Option<Instant>,
+    /// The last time the ship was under fire, and the page to go back to.
+    fire_seen: Option<Instant>,
+    before_fire: Option<String>,
+    /// Notices hits, for turning the page; it speaks nothing.
+    watch: Watch,
+    /// A page the game asked for while a finger was busy.
+    wanted: Option<String>,
+    last_touch: Option<Instant>,
     /// The latest time the feed loop gave us; keys waiting on the feed use it.
     clock: Instant,
 }
@@ -183,6 +222,15 @@ impl Engine {
             touched: None,
             seated: None,
             on_foot_since: None,
+            ship_seen: None,
+            seen_feed: false,
+            landed: None,
+            landing: None,
+            fire_seen: None,
+            before_fire: None,
+            watch: Watch::default(),
+            wanted: None,
+            last_touch: None,
             clock: Instant::now(),
         }
     }
@@ -221,10 +269,16 @@ impl Engine {
 
     /// Takes the latest feed reading.
     pub fn set_seen(&mut self, seen: Seen, now: Instant) {
+        self.seen_feed |= seen != Seen::Nothing;
+        let hit = self.watch.see(&seen, now).is_some_and(|a| a != Alert::ShieldsBack);
+        // With the gear down a knock is more likely the landing pad.
+        let fire = matches!(&seen, Seen::Seated(s) if s.under_fire() || hit && !s.shows(Signal::Gear));
         match seen {
             Seen::Seated(ship) => {
                 self.on_foot_since = None;
+                self.ship_seen = Some(now);
                 self.set_ship(Some(ship), now);
+                self.follow_fire(fire, now);
             }
             Seen::OnFoot => {
                 self.set_ship(None, now);
@@ -232,11 +286,23 @@ impl Engine {
                 if self.seated != Some(false) && now.duration_since(since) >= ON_FOOT_AFTER {
                     self.seated = Some(false);
                     self.mode = None;
+                    self.landed = None;
+                    self.landing = None;
+                    self.fire_seen = None;
+                    self.before_fire = None;
+                    self.presses().counted.retain(|_, c| !c.seated);
                     self.follow("on_foot");
                 }
             }
-            Seen::Nothing => self.set_ship(None, now),
+            Seen::Nothing if self.ship_seen.is_some_and(|t| now.duration_since(t) <= READING_LINGERS) => {
+                self.clock = now;
+            }
+            Seen::Nothing => {
+                self.on_foot_since = None;
+                self.set_ship(None, now);
+            }
         }
+        self.turn_page(now);
     }
 
     /// Takes a ship reading; None when there is no fresh ship.
@@ -251,35 +317,109 @@ impl Engine {
                 self.seated = Some(true);
                 self.follow("seated");
             }
-            let mode = s.mode();
-            if mode != self.mode {
-                if let Some(name) = mode.and_then(|m| serde_json::to_value(m).ok()).and_then(|v| v.as_str().map(str::to_owned)) {
-                    self.follow(&name);
+            // The mode a ship starts up in is not one you switched to.
+            if let Some(mode) = s.mode().filter(|m| Some(*m) != self.mode) {
+                let name = serde_json::to_value(mode).ok().and_then(|v| v.as_str().map(str::to_owned));
+                if let (Some(was), Some(name)) = (self.mode, name) {
+                    if self.layout.follow.contains_key(&name) {
+                        self.follow(&name);
+                    } else if self.page_for(was).is_some_and(|p| *p == self.page) {
+                        // Done mining, say: back to flying.
+                        self.follow("seated");
+                    }
                 }
-                self.mode = mode;
+                self.mode = Some(mode);
             }
+            self.follow_ground(s.on_ground(), now);
         } else if self.look_seen.is_none_or(|t| now.duration_since(t) > LOOK_LINGERS) {
             self.look = looks::NEUTRAL;
         }
+        self.believe(ship.as_ref());
         self.ship = ship;
         self.settle();
     }
 
+    /// A reading that moves, or another ship, earns its trust back.
+    fn believe(&mut self, next: Option<&Ship>) {
+        let (Some(old), Some(new)) = (&self.ship, next) else { return };
+        let same = old.class_name == new.class_name;
+        self.presses().ignored.retain(|s, _| same && old.shows(*s) == new.shows(*s));
+    }
+
+    fn page_for(&self, mode: Mode) -> Option<&String> {
+        let name = serde_json::to_value(mode).ok()?;
+        self.layout.follow.get(name.as_str()?)
+    }
+
+    /// Asks for the page a moment or mode is tied to.
     fn follow(&mut self, what: &str) {
-        if let (true, Some(page)) = (self.follows, self.layout.follow.get(what)) {
-            self.page = page.clone();
+        let (true, Some(page)) = (self.follows, self.layout.follow.get(what).cloned()) else { return };
+        // Under fire that page waits its turn.
+        match &mut self.before_fire {
+            Some(back) => *back = page,
+            None => self.wanted = Some(page),
         }
+    }
+
+    /// Turns to the page the game asked for, once no finger is busy.
+    fn turn_page(&mut self, now: Instant) {
+        if self.last_touch.is_some_and(|t| now.saturating_duration_since(t) < HANDS_OFF) {
+            return;
+        }
+        if let Some(page) = self.wanted.take().filter(|p| self.layout.pages.contains_key(p)) {
+            self.page = page;
+        }
+    }
+
+    /// Touching down and lifting off, once each has lasted.
+    fn follow_ground(&mut self, landed: Option<bool>, now: Instant) {
+        let Some(landed) = landed else { return };
+        if self.landed.is_none_or(|was| was == landed) {
+            self.landed = Some(landed);
+            self.landing = None;
+        } else if now.duration_since(*self.landing.get_or_insert(now)) >= SETTLED {
+            self.landed = Some(landed);
+            self.landing = None;
+            self.follow(if landed { "landed" } else { "took_off" });
+        }
+    }
+
+    /// Opens the page for a fight, and goes back once it has been quiet,
+    /// unless another page was picked by hand meanwhile.
+    fn follow_fire(&mut self, fire: bool, now: Instant) {
+        if fire {
+            if self.fire_seen.is_none() && self.follows && self.layout.follow.contains_key("under_fire") {
+                let back = self.wanted.take().unwrap_or_else(|| self.page.clone());
+                self.follow("under_fire");
+                self.before_fire = Some(back);
+            }
+            self.fire_seen = Some(now);
+        } else if self.fire_seen.is_some_and(|t| now.duration_since(t) >= CALM) {
+            self.fire_seen = None;
+            if let Some(back) = self.before_fire.take() {
+                self.wanted = Some(back);
+            }
+        }
+    }
+
+    /// A page picked by hand: whatever the game asked for is off.
+    fn pick(&mut self, page: String) {
+        self.page = page;
+        self.wanted = None;
+        self.before_fire = None;
     }
 
     pub fn handle(&mut self, event: &Event, out: &mut impl Output) {
         match *event {
             Event::TouchStart { touch, .. } => {
+                self.last_touch = Some(self.clock);
                 if let Some(tile) = event.tile() {
                     self.touched = Some((touch, tile));
                     self.press_key(tile, Holder::Touch(touch), out);
                 }
             }
             Event::TouchEnd { touch, .. } => {
+                self.last_touch = Some(self.clock);
                 if self.touched.is_some_and(|(t, _)| t == touch) {
                     self.touched = None;
                 }
@@ -366,7 +506,7 @@ impl Engine {
     fn press_button(&mut self, index: usize, holder: Holder, out: &mut impl Output) {
         let Some(button) = self.layout.buttons[index].clone() else { return };
         if let Some(page) = button.page {
-            self.page = page;
+            self.pick(page);
         }
         if let Some(act) = button.act {
             self.run(&act, None, holder, out);
@@ -409,7 +549,7 @@ impl Engine {
             Act::Toggle { keys } => {
                 let shown = key.is_some_and(|(_, k)| self.lit(k));
                 tap(&parse(keys), out);
-                self.flip(key);
+                self.flip(key, shown);
                 self.expect(key, shown);
             }
             Act::Either { off, on } => {
@@ -421,7 +561,7 @@ impl Engine {
                 }
                 let lit = key.is_some_and(|(_, k)| self.lit(k));
                 tap(&parse(if lit { on } else { off }), out);
-                self.flip(key);
+                self.flip(key, lit);
                 self.expect(key, lit);
             }
             Act::Wheel { step } => out.wheel(*step),
@@ -440,7 +580,8 @@ impl Engine {
     fn feed_state(&self, key: &Key) -> Option<(Signal, bool)> {
         let signal = key.shows.filter(|s| !Ship::is_warning(*s))?;
         let ship = self.ship.as_ref().filter(|s| s.reports(signal))?;
-        Some((signal, ship.shows(signal)))
+        let believed = self.presses().ignored.get(&signal).is_none_or(|n| *n < IGNORED);
+        believed.then(|| (signal, ship.shows(signal)))
     }
 
     /// After a press on a key that follows the feed: show the state it should
@@ -467,7 +608,9 @@ impl Engine {
     fn settle(&mut self) {
         let ship = self.ship.as_ref();
         let clock = self.clock;
-        self.presses().waiting.retain(|_, w| {
+        let mut presses = lock(&self.presses);
+        let Presses { waiting, ignored, .. } = &mut *presses;
+        waiting.retain(|_, w| {
             let (page, index) = (&w.page, w.index);
             let waited = clock.saturating_duration_since(w.since);
             let now = ship.filter(|s| s.reports(w.signal)).map(|s| s.shows(w.signal));
@@ -489,6 +632,10 @@ impl Engine {
                     now,
                     waited.as_millis()
                 );
+                // Silence is not an answer either way.
+                if now.is_some() {
+                    *ignored.entry(w.signal).or_default() += 1;
+                }
             }
             !(changed || waited >= WAITING)
         });
@@ -500,21 +647,21 @@ impl Engine {
         }
     }
 
-    /// Counts a press for keys the feed cannot show.
-    fn flip(&mut self, key: Option<(usize, &Key)>) {
+    /// Remembers what a press should have done, for keys the feed cannot show.
+    fn flip(&mut self, key: Option<(usize, &Key)>, shown_before: bool) {
         let Some((_, key)) = key else { return };
-        let now_on = !self.counted_on(key);
-        if let (true, Some(group)) = (now_on, &key.group) {
+        let (on, seated) = (!shown_before, self.seated == Some(true));
+        if let (true, Some(group)) = (on, &key.group) {
             let page = &self.layout.pages[&self.page];
             for other in page.keys.iter().flatten().filter(|o| o.group.as_ref() == Some(group)) {
-                self.presses().counted.insert(sends(&other.act), false);
+                self.presses().counted.insert(sends(&other.act), Counted { on: false, seated });
             }
         }
-        self.presses().counted.insert(sends(&key.act), now_on);
+        self.presses().counted.insert(sends(&key.act), Counted { on, seated });
     }
 
     fn counted_on(&self, key: &Key) -> bool {
-        self.presses().counted.get(&sends(&key.act)).copied().unwrap_or(false)
+        self.presses().counted.get(&sends(&key.act)).is_some_and(|c| c.on)
     }
 
     fn lit(&self, key: &Key) -> bool {
@@ -526,6 +673,14 @@ impl Engine {
             Some((_, on)) => on,
             None => self.counted_on(key),
         }
+    }
+
+    /// The key should follow the game, but the game says nothing about it.
+    /// Before the feed has ever been seen there is nothing to miss: a PC
+    /// without one counts presses.
+    fn in_the_dark(&self, key: &Key) -> bool {
+        let follows = key.shows.is_some_and(|s| !Ship::is_warning(s));
+        follows && self.seen_feed && self.feed_state(key).is_none()
     }
 
     /// Moves the lights on: they warm up and fade like lamps, a reminder
@@ -564,7 +719,9 @@ impl Engine {
             (Act::Unset, _, _) => State::Unset,
             (_, Some(s), Some(ship)) if ship.shows(s) => State::Warning,
             (Act::Toggle { .. } | Act::Either { .. }, _, _) => {
-                if self.lit(key) {
+                if self.in_the_dark(key) {
+                    State::Unknown
+                } else if self.lit(key) {
                     State::On
                 } else {
                     State::Off
@@ -577,6 +734,7 @@ impl Engine {
             // A gauge already fills the space; the dim colours say unset.
             (State::Unset, _) if key.gauge.is_some() => None,
             (State::Unset, _) => Some("no key yet".to_owned()),
+            (State::Unknown, _) => Some(if ship.is_some() { "N/A" } else if self.on_foot_since.is_some() { "NO SHIP" } else { "NO DATA" }.to_owned()),
             (_, Some(n)) => Some(n.to_string()),
             _ => None,
         };
@@ -588,6 +746,7 @@ impl Engine {
             other => (other.cloned(), None),
         };
         let legend = match state {
+            State::Unknown => None,
             State::On => key.legend.clone(),
             _ => key.legend_off.clone().or_else(|| key.legend.clone()),
         };
@@ -596,7 +755,7 @@ impl Engine {
         let pressed = self.touched.is_some_and(|(_, tile)| tile == index);
         let danger = key.danger;
         let pulse = match &key.pulse {
-            Some(Pulse::Glow { color, when, .. }) => match (when, ship) {
+            Some(Pulse::Glow { color, when, .. }) if state != State::Unknown => match (when, ship) {
                 (Some(s), Some(ship)) => ship.shows(*s),
                 (Some(_), None) => false,
                 (None, _) => state == State::On,
@@ -982,8 +1141,10 @@ mod tests {
     }
 
     #[test]
-    fn tims_deck_stays_on_its_page() {
-        let (mut e, mut n) = (engine(), Notebook::default());
+    fn a_layout_without_follow_stays_on_its_page() {
+        let mut layout = Layout::parse(include_str!("../layouts/tim.json")).unwrap();
+        layout.follow.clear();
+        let (mut e, mut n) = (Engine::new(layout), Notebook::default());
         let now = Instant::now();
         e.handle(&Event::Button { id: 9, pressed: true }, &mut n);
         let page = e.page().to_owned();
@@ -996,13 +1157,14 @@ mod tests {
 
     #[test]
     fn page_follows_the_game_once() {
-        // Tim's layout stays put; this checks following for layouts that ask for it.
         let mut layout = Layout::parse(include_str!("../layouts/tim.json")).unwrap();
+        layout.follow.clear();
         for (k, v) in [("seated", "Flight"), ("on_foot", "On Foot"), ("mining", "Mining")] {
             layout.follow.insert(k.to_owned(), v.to_owned());
         }
         let (mut e, mut n) = (Engine::new(layout), Notebook::default());
         let now = Instant::now();
+        let later = |s| now + Duration::from_secs(s);
         let seat = |mode: u8| {
             Seen::Seated(ship(&format!(r#"{{"t":1000000,"vehicle.state.class_name":"MISC_Prospector","actor.state.operator_mode":{mode}}}"#)).unwrap())
         };
@@ -1022,7 +1184,7 @@ mod tests {
         e.set_seen(seat(2), now);
         assert_eq!(e.page(), "Cargo");
         // A short gap in the feed moves nothing, even on return.
-        e.set_seen(Seen::Nothing, now);
+        e.set_seen(Seen::Nothing, later(0));
         e.set_seen(Seen::OnFoot, now);
         e.set_seen(Seen::OnFoot, now + Duration::from_secs(1));
         e.set_seen(seat(2), now + Duration::from_secs(2));
@@ -1035,6 +1197,150 @@ mod tests {
         e.set_seen(seat(2), now + Duration::from_secs(20));
         assert_eq!(e.page(), "Flight");
         assert!(n.0.is_empty());
+    }
+
+    /// Tim's own layout, seated in a RAFT with these extra readings.
+    fn raft(extra: &str) -> Seen {
+        let common = r#""t":1000000,"vehicle.state.class_name":"ARGO_RAFT","vehicle.state.flight.state.gear":1"#;
+        Seen::Seated(ship(&format!("{{{common}{extra}}}")).unwrap())
+    }
+
+    #[test]
+    fn leaving_the_ship_clears_its_keys() {
+        let (mut e, mut n) = (engine(), Notebook::default());
+        let t0 = Instant::now();
+        let at = |s| t0 + Duration::from_secs(s);
+        e.set_seen(raft(r#","vehicle.state.power.engines":true"#), t0);
+        e.show_page("Cargo").unwrap();
+        assert_eq!(e.tile(4).unwrap().state, State::On); // Thrust
+        e.handle(&touch(1, true), &mut n); // Flight Ready, which the feed cannot show
+        assert_eq!(e.tile(1).unwrap().state, State::On);
+        e.set_seen(Seen::OnFoot, at(5));
+        e.set_seen(Seen::OnFoot, at(9));
+        assert_eq!(e.page(), "On Foot");
+        e.handle(&touch(3, true), &mut n); // flashlight
+        e.show_page("Cargo").unwrap();
+        let thrust = e.tile(4).unwrap();
+        assert_eq!((thrust.state, thrust.detail.as_deref()), (State::Unknown, Some("NO SHIP")));
+        assert_eq!(e.tile(0).unwrap().legend, None); // doors: neither OPEN nor CLOSED
+        assert_eq!(e.tile(1).unwrap().state, State::Off);
+        // The flashlight is yours, not the ship's.
+        e.set_seen(raft(""), at(20));
+        e.set_seen(Seen::OnFoot, at(30));
+        e.set_seen(Seen::OnFoot, at(34));
+        assert_eq!(e.tile(3).unwrap().state, State::On);
+    }
+
+    #[test]
+    fn a_lost_feed_greys_keys_after_a_moment() {
+        let mut e = engine();
+        let t0 = Instant::now();
+        // Without a feed the deck counts presses, as it always has.
+        e.set_seen(Seen::Nothing, t0);
+        assert_eq!(e.tile(1).unwrap().state, State::Off);
+        e.set_seen(raft(""), t0);
+        e.set_seen(Seen::Nothing, t0 + Duration::from_secs(1));
+        assert_eq!(e.tile(1).unwrap().state, State::Off);
+        e.set_seen(Seen::Nothing, t0 + Duration::from_secs(3));
+        assert_eq!(e.tile(1).unwrap().detail.as_deref(), Some("NO DATA"));
+    }
+
+    #[test]
+    fn a_reading_that_ignores_presses_is_not_believed_until_it_moves() {
+        let (mut e, mut n) = (engine(), Notebook::default());
+        let t0 = Instant::now();
+        let at = |s| t0 + Duration::from_secs(s);
+        let doors = |v: u8| raft(&format!(r#","vehicle.state.doors.open_state":{v}"#));
+        let mut sent = vec![];
+        for s in [0, 20, 40] {
+            e.set_seen(doors(1), at(s)); // always open, whatever happens
+            e.show_page("Cargo").unwrap();
+            n.0.clear();
+            e.handle(&touch(0, true), &mut n);
+            sent.push(n.0.clone());
+            e.set_seen(doors(1), at(s + 11));
+        }
+        // It closes twice, then stops believing "open" and opens.
+        assert_eq!(sent[0], sent[1]);
+        assert_ne!(sent[1], sent[2]);
+        assert_eq!(e.tile(0).unwrap().state, State::Unknown);
+        e.set_seen(doors(2), at(60));
+        assert_eq!(e.tile(0).unwrap().state, State::Off);
+    }
+
+    #[test]
+    fn tims_pages_follow_the_ship() {
+        let (mut e, mut n) = (engine(), Notebook::default());
+        let t0 = Instant::now();
+        let at = |s| t0 + Duration::from_secs(s);
+        let mode = |m: u8| format!(r#","actor.state.operator_mode":{m}"#);
+        let landed = r#","vehicle.state.flight.state.is_landed":true"#;
+        let go = |e: &mut Engine, s: u64, extra: String| {
+            e.set_seen(raft(&extra), at(s));
+            e.page().to_owned()
+        };
+        e.show_page("On Foot").unwrap();
+        // Sitting down in a parked ship opens Flight; so does combat mode,
+        // because the game calls all normal flying that.
+        assert_eq!(go(&mut e, 0, mode(3) + landed), "Flight");
+        assert_eq!(go(&mut e, 1, mode(3)), "Flight");
+        assert_eq!(go(&mut e, 4, mode(8)), "Flight");
+        assert_eq!(go(&mut e, 5, mode(3)), "Flight");
+        // Missiles open Targeting, and leaving them goes back.
+        assert_eq!(go(&mut e, 6, mode(5)), "Targeting");
+        assert_eq!(go(&mut e, 7, mode(3)), "Flight");
+        assert_eq!(go(&mut e, 8, mode(7)), "Mining");
+        assert_eq!(go(&mut e, 9, mode(3)), "Flight");
+        // A bounce is not a landing; two seconds on the ground is.
+        assert_eq!(go(&mut e, 10, mode(3) + landed), "Flight");
+        assert_eq!(go(&mut e, 11, mode(3)), "Flight");
+        assert_eq!(go(&mut e, 12, mode(3) + landed), "Flight");
+        assert_eq!(go(&mut e, 14, mode(3) + landed), "Cargo");
+        go(&mut e, 20, mode(3));
+        assert_eq!(go(&mut e, 22, mode(3)), "Flight");
+        // Never while a finger is at work.
+        e.handle(&touch(1, true), &mut n);
+        assert_eq!(go(&mut e, 23, mode(5)), "Flight");
+        assert_eq!(go(&mut e, 26, mode(5)), "Targeting");
+    }
+
+    #[test]
+    fn fire_opens_targeting_then_gives_the_page_back() {
+        let (mut e, mut n) = (engine(), Notebook::default());
+        let t0 = Instant::now();
+        let fire = r#","vehicle.state.annunciators.misl":5"#;
+        let go = |e: &mut Engine, s: u64, extra: &str| {
+            e.set_seen(raft(extra), t0 + Duration::from_secs(s));
+            e.page().to_owned()
+        };
+        go(&mut e, 0, "");
+        e.show_page("Mining").unwrap();
+        assert_eq!(go(&mut e, 1, fire), "Targeting");
+        assert_eq!(go(&mut e, 10, ""), "Targeting");
+        assert_eq!(go(&mut e, 12, fire), "Targeting");
+        assert_eq!(go(&mut e, 26, ""), "Targeting");
+        assert_eq!(go(&mut e, 27, ""), "Mining");
+        // A page picked by hand in the middle of it stays.
+        assert_eq!(go(&mut e, 40, fire), "Targeting");
+        e.handle(&Event::Button { id: 9, pressed: true }, &mut n);
+        assert_eq!(go(&mut e, 41, fire), "Cargo");
+        assert_eq!(go(&mut e, 60, ""), "Cargo");
+    }
+
+    #[test]
+    fn shots_open_targeting_but_a_rough_landing_does_not() {
+        for (gear, page) in [(1, "Targeting"), (3, "Flight")] {
+            let mut e = engine();
+            let t0 = Instant::now();
+            for (s, face) in [(0, 1.0), (1, 0.7)] {
+                let json = format!(
+                    r#"{{"t":1000000,"vehicle.state.class_name":"AEGS_Gladius","vehicle.state.power.shield_generators":true,
+                        "vehicle.state.flight.state.gear":{gear},"vehicle.state.shields.faces":[{face},1.0,1.0,1.0]}}"#
+                );
+                e.set_seen(Seen::Seated(ship(&json).unwrap()), t0 + Duration::from_secs(s));
+            }
+            assert_eq!(e.page(), page);
+        }
     }
 
     #[test]
@@ -1072,7 +1378,7 @@ mod tests {
     fn a_pressed_key_shows_its_state_then_the_feed_decides() {
         let (mut e, mut n) = (engine(), Notebook::default());
         let t0 = Instant::now();
-        let json = r#"{"t":1000000,"vehicle.state.class_name":"ARGO_RAFT"}"#; // gear up
+        let json = r#"{"t":1000000,"vehicle.state.class_name":"ARGO_RAFT","vehicle.state.flight.state.gear":1}"#; // up
         e.set_ship(ship(json), t0);
         e.show_page("Flight").unwrap();
         assert_eq!(e.tile(1).unwrap().state, State::Off);
@@ -1091,7 +1397,8 @@ mod tests {
     fn the_feed_answering_ends_the_wait() {
         let (mut e, mut n) = (engine(), Notebook::default());
         let t0 = Instant::now();
-        e.set_ship(ship(r#"{"t":1000000,"vehicle.state.class_name":"ARGO_RAFT"}"#), t0);
+        let up = r#"{"t":1000000,"vehicle.state.class_name":"ARGO_RAFT","vehicle.state.flight.state.gear":1}"#;
+        e.set_ship(ship(up), t0);
         e.show_page("Flight").unwrap();
         e.handle(&touch(1, true), &mut n);
         e.set_ship(
@@ -1100,14 +1407,14 @@ mod tests {
         );
         assert_eq!(e.tile(1).unwrap().state, State::On);
         // Gear comes back up in the game: the key follows it.
-        e.set_ship(ship(r#"{"t":1000000,"vehicle.state.class_name":"ARGO_RAFT"}"#), t0 + Duration::from_secs(2));
+        e.set_ship(ship(up), t0 + Duration::from_secs(2));
         assert_eq!(e.tile(1).unwrap().state, State::Off);
     }
 
     #[test]
     fn a_second_press_on_an_either_key_waits_for_the_game() {
         let (mut e, mut n) = (engine(), Notebook::default());
-        e.set_ship(ship(r#"{"t":1000000,"vehicle.state.class_name":"ARGO_RAFT"}"#), Instant::now());
+        e.set_ship(ship(r#"{"t":1000000,"vehicle.state.class_name":"ARGO_RAFT","vehicle.state.doors.open_state":2}"#), Instant::now());
         e.handle(&Event::Button { id: 9, pressed: true }, &mut n); // Cargo
         e.handle(&touch(0, true), &mut n);
         let first = n.0.len();
@@ -1119,14 +1426,19 @@ mod tests {
     #[test]
     fn a_missing_transformation_does_not_claim_a_state() {
         let mut e = engine();
-        e.set_ship(ship(r#"{"t":1000000,"vehicle.state.class_name":"DRAK_Vulture"}"#), Instant::now());
+        let seat = || Seen::Seated(ship(r#"{"t":1000000,"vehicle.state.class_name":"DRAK_Vulture"}"#).unwrap());
+        e.set_seen(seat(), Instant::now());
         e.show_page("Cargo").unwrap();
         let arm = e.layout.pages["Cargo"].keys.iter().position(|k| k.as_ref().is_some_and(|k| k.label == "Tractor Arm")).unwrap();
-        // No transformation field: the remembered press count shows, not "stowed".
-        assert_eq!(e.tile(arm).unwrap().state, State::Off);
+        // No transformation field: no claim on the key, but presses still
+        // take turns between deploying and retracting.
+        let tile = e.tile(arm).unwrap();
+        assert_eq!((tile.state, tile.detail.as_deref()), (State::Unknown, Some("N/A")));
         let mut n = Notebook::default();
         e.handle(&touch(arm as u16, true), &mut n);
-        assert_eq!(e.tile(arm).unwrap().state, State::On);
+        let first = std::mem::take(&mut n.0);
+        e.handle(&touch(arm as u16, true), &mut n);
+        assert_ne!(first, n.0);
     }
 
     #[test]
