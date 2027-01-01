@@ -33,18 +33,44 @@ const REOPEN_PAUSE: Duration = Duration::from_secs(1);
 // Back to back image writes overrun the deck's buffer and nothing renders.
 const IMAGE_PACING: Duration = Duration::from_millis(60);
 
-/// Finds the serial port of the first connected Stream Controller.
-pub fn find_port() -> io::Result<String> {
-    serialport::available_ports()?
+/// A connected Stream Controller.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Found {
+    /// The same each time this deck is plugged in, as far as the system can
+    /// tell: its serial number, else its port.
+    pub id: String,
+    pub port: String,
+}
+
+/// Finds every connected Stream Controller, always in the same order.
+pub fn find_all() -> io::Result<Vec<Found>> {
+    Ok(identify(serialport::available_ports()?))
+}
+
+fn identify(ports: Vec<serialport::SerialPortInfo>) -> Vec<Found> {
+    let decks: Vec<(Option<String>, String)> = ports
         .into_iter()
-        .find(|p| {
-            // macOS lists each device twice; the tty one blocks on open.
-            !p.port_name.starts_with("/dev/tty.")
-                && matches!(&p.port_type, serialport::SerialPortType::UsbPort(u)
-                    if u.vid == VENDOR_ID && u.pid == PRODUCT_ID)
+        // macOS lists each device twice; the tty one blocks on open.
+        .filter(|p| !p.port_name.starts_with("/dev/tty."))
+        .filter_map(|p| match p.port_type {
+            serialport::SerialPortType::UsbPort(u) if u.vid == VENDOR_ID && u.pid == PRODUCT_ID => {
+                // Windows gives a deck with no serial number a made up one
+                // character one, which another deck can share.
+                Some((u.serial_number.filter(|s| s.len() > 1), p.port_name))
+            }
+            _ => None,
         })
-        .map(|p| p.port_name)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no Stream Controller found"))
+        .collect();
+    let mut found: Vec<Found> = decks
+        .iter()
+        .map(|(serial, port)| {
+            // Two decks that claim one serial number are told apart by port.
+            let only = |s: &&String| decks.iter().filter(|(other, _)| other.as_ref() == Some(*s)).count() == 1;
+            Found { id: serial.as_ref().filter(only).unwrap_or(port).clone(), port: port.clone() }
+        })
+        .collect();
+    found.sort_by(|a, b| a.id.cmp(&b.id));
+    found
 }
 
 /// An open session with the deck, over a serial port or a test double.
@@ -55,12 +81,18 @@ pub struct Deck<P> {
 }
 
 impl Deck<Box<dyn serialport::SerialPort>> {
-    /// Connects to a deck that answers. A silent one is an error, never a
-    /// session that looks fine and draws nothing.
+    /// Connects to the first deck found.
     pub fn connect() -> io::Result<Self> {
+        let none = || io::Error::new(io::ErrorKind::NotFound, "no Stream Controller found");
+        Self::connect_to(&find_all()?.into_iter().next().ok_or_else(none)?.port)
+    }
+
+    /// Connects to the deck on a port. A silent one is an error, never a
+    /// session that looks fine and draws nothing.
+    pub fn connect_to(port_name: &str) -> io::Result<Self> {
         let mut tries = 1;
         loop {
-            let mut port = serialport::new(find_port()?, 9600)
+            let mut port = serialport::new(port_name, 9600)
                 .timeout(Duration::from_millis(100))
                 .open()?;
             port.write_data_terminal_ready(true)?;
@@ -171,6 +203,33 @@ mod tests {
         fn flush(&mut self) -> io::Result<()> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn finds_every_deck_and_tells_them_apart() {
+        use serialport::{SerialPortInfo, SerialPortType, UsbPortInfo};
+        let port = |name: &str, pid, serial: Option<&str>| SerialPortInfo {
+            port_name: name.to_owned(),
+            port_type: SerialPortType::UsbPort(UsbPortInfo {
+                vid: VENDOR_ID,
+                pid,
+                serial_number: serial.map(str::to_owned),
+                manufacturer: None,
+                product: None,
+                interface: None,
+            }),
+        };
+        let found = identify(vec![
+            port("COM9", PRODUCT_ID, Some("LDB")),
+            port("COM3", PRODUCT_ID, Some("LDA")),
+            port("COM4", 1, Some("mouse")),
+            port("/dev/tty.usb1", PRODUCT_ID, Some("LDA")),
+            port("COM5", PRODUCT_ID, Some("6")),
+            port("COM6", PRODUCT_ID, Some("twin")),
+            port("COM7", PRODUCT_ID, Some("twin")),
+        ]);
+        let found: Vec<_> = found.iter().map(|f| (f.id.as_str(), f.port.as_str())).collect();
+        assert_eq!(found, [("COM5", "COM5"), ("COM6", "COM6"), ("COM7", "COM7"), ("LDA", "COM3"), ("LDB", "COM9")]);
     }
 
     #[test]

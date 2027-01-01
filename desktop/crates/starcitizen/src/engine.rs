@@ -10,6 +10,7 @@ use crate::looks::{self, Look, MAKERS};
 use crate::volume::Mix;
 use deck::{Event, TILE_COUNT};
 use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 /// A brief feed dropout keeps the ship's look instead of flickering.
@@ -99,10 +100,24 @@ enum Holder {
     Control(u8),
 }
 
+/// What has been pressed, shared by every deck, so a key shows the same state
+/// whichever deck it is on.
+#[derive(Debug, Default)]
+pub struct Presses {
+    /// Keys the feed cannot show, lit by counting presses. Kept by what the
+    /// key sends, so the same switch agrees on every page that has it.
+    counted: HashMap<String, bool>,
+    /// Keys pressed whose state the feed has not yet confirmed, kept the same way.
+    waiting: HashMap<String, Waiting>,
+}
+
+/// One deck: the page it is on and what its keys show.
 pub struct Engine {
     layout: Layout,
     page: String,
-    counted: HashMap<(String, usize), bool>,
+    presses: Arc<Mutex<Presses>>,
+    /// Whether the game may change this deck's page.
+    follows: bool,
     held: HashMap<Holder, Stroke>,
     ship: Option<Ship>,
     look: Look,
@@ -125,13 +140,13 @@ pub struct Engine {
     on_foot_since: Option<Instant>,
     /// The latest time the feed loop gave us; keys waiting on the feed use it.
     clock: Instant,
-    /// Keys pressed whose state the feed has not yet confirmed.
-    waiting: HashMap<(String, usize), Waiting>,
 }
 
 /// A press whose effect the feed has not shown yet.
 #[derive(Debug, Clone)]
 struct Waiting {
+    page: String,
+    index: usize,
     signal: Signal,
     /// What the feed said when the key was pressed.
     before: bool,
@@ -143,11 +158,18 @@ struct Waiting {
 
 impl Engine {
     pub fn new(layout: Layout) -> Engine {
+        Engine::sharing(layout, Arc::default(), true)
+    }
+
+    /// One deck of several. Only one of them should follow the game, or they
+    /// would all turn to the same page.
+    pub fn sharing(layout: Layout, presses: Arc<Mutex<Presses>>, follows: bool) -> Engine {
         let page = layout.start.clone();
         Engine {
             layout,
             page,
-            counted: HashMap::new(),
+            presses,
+            follows,
             held: HashMap::new(),
             ship: None,
             look: looks::NEUTRAL,
@@ -162,8 +184,12 @@ impl Engine {
             seated: None,
             on_foot_since: None,
             clock: Instant::now(),
-            waiting: HashMap::new(),
         }
+    }
+
+    /// Hold this only for one statement; it is not reentrant.
+    fn presses(&self) -> MutexGuard<'_, Presses> {
+        lock(&self.presses)
     }
 
     fn shown_look(&self) -> Look {
@@ -240,7 +266,7 @@ impl Engine {
     }
 
     fn follow(&mut self, what: &str) {
-        if let Some(page) = self.layout.follow.get(what) {
+        if let (true, Some(page)) = (self.follows, self.layout.follow.get(what)) {
             self.page = page.clone();
         }
     }
@@ -355,7 +381,7 @@ impl Engine {
 
     fn run(&mut self, act: &Act, key: Option<(usize, &Key)>, holder: Holder, out: &mut impl Output) {
         if let Some((index, k)) = key {
-            let shown = self.lit(index, k);
+            let shown = self.lit(k);
             let feed = self.feed_state(k).map(|(_, v)| v);
             eprintln!(
                 "press ms={} page={:?} key={} act={:?} focus={:?} shown_before={} feed_before={:?}",
@@ -372,14 +398,16 @@ impl Engine {
             Act::Tap { keys } => tap(&parse(keys), out),
             Act::Hold { keys } => {
                 let stroke = parse(keys);
+                let turn = keyboard();
                 press(&stroke, out);
+                drop(turn);
                 // A second finger on the same control releases the first.
                 if let Some(old) = self.held.insert(holder, stroke) {
                     release(&old, out);
                 }
             }
             Act::Toggle { keys } => {
-                let shown = key.is_some_and(|(i, k)| self.lit(i, k));
+                let shown = key.is_some_and(|(_, k)| self.lit(k));
                 tap(&parse(keys), out);
                 self.flip(key);
                 self.expect(key, shown);
@@ -387,11 +415,11 @@ impl Engine {
             Act::Either { off, on } => {
                 // Until the feed answers, the last press may not have landed
                 // yet, so a second one could send the wrong key: leave it.
-                if key.is_some_and(|(i, _)| self.waiting.contains_key(&(self.page.clone(), i))) {
+                if key.is_some_and(|(_, k)| self.presses().waiting.contains_key(&sends(&k.act))) {
                     eprintln!("ignored: still waiting for the game to answer the last press");
                     return;
                 }
-                let lit = key.is_some_and(|(i, k)| self.lit(i, k));
+                let lit = key.is_some_and(|(_, k)| self.lit(k));
                 tap(&parse(if lit { on } else { off }), out);
                 self.flip(key);
                 self.expect(key, lit);
@@ -420,9 +448,11 @@ impl Engine {
     fn expect(&mut self, key: Option<(usize, &Key)>, shown_before: bool) {
         let Some((index, key)) = key else { return };
         let Some((signal, actual)) = self.feed_state(key) else { return };
-        self.waiting.insert(
-            (self.page.clone(), index),
+        self.presses().waiting.insert(
+            sends(&key.act),
             Waiting {
+                page: self.page.clone(),
+                index,
                 signal,
                 before: actual,
                 expected: !shown_before,
@@ -437,7 +467,8 @@ impl Engine {
     fn settle(&mut self) {
         let ship = self.ship.as_ref();
         let clock = self.clock;
-        self.waiting.retain(|(page, index), w| {
+        self.presses().waiting.retain(|_, w| {
+            let (page, index) = (&w.page, w.index);
             let waited = clock.saturating_duration_since(w.since);
             let now = ship.filter(|s| s.reports(w.signal)).map(|s| s.shows(w.signal));
             let changed = now.is_some_and(|n| n != w.before);
@@ -471,30 +502,29 @@ impl Engine {
 
     /// Counts a press for keys the feed cannot show.
     fn flip(&mut self, key: Option<(usize, &Key)>) {
-        let Some((index, key)) = key else { return };
-        let now_on = !self.counted_on(index);
+        let Some((_, key)) = key else { return };
+        let now_on = !self.counted_on(key);
         if let (true, Some(group)) = (now_on, &key.group) {
             let page = &self.layout.pages[&self.page];
-            for (i, other) in page.keys.iter().enumerate() {
-                if other.as_ref().is_some_and(|o| o.group.as_ref() == Some(group)) {
-                    self.counted.insert((self.page.clone(), i), false);
-                }
+            for other in page.keys.iter().flatten().filter(|o| o.group.as_ref() == Some(group)) {
+                self.presses().counted.insert(sends(&other.act), false);
             }
         }
-        self.counted.insert((self.page.clone(), index), now_on);
+        self.presses().counted.insert(sends(&key.act), now_on);
     }
 
-    fn counted_on(&self, index: usize) -> bool {
-        self.counted.get(&(self.page.clone(), index)).copied().unwrap_or(false)
+    fn counted_on(&self, key: &Key) -> bool {
+        self.presses().counted.get(&sends(&key.act)).copied().unwrap_or(false)
     }
 
-    fn lit(&self, index: usize, key: &Key) -> bool {
-        if let Some(w) = self.waiting.get(&(self.page.clone(), index)) {
-            return w.expected;
+    fn lit(&self, key: &Key) -> bool {
+        let expected = self.presses().waiting.get(&sends(&key.act)).map(|w| w.expected);
+        if let Some(expected) = expected {
+            return expected;
         }
         match self.feed_state(key) {
             Some((_, on)) => on,
-            None => self.counted_on(index),
+            None => self.counted_on(key),
         }
     }
 
@@ -534,7 +564,7 @@ impl Engine {
             (Act::Unset, _, _) => State::Unset,
             (_, Some(s), Some(ship)) if ship.shows(s) => State::Warning,
             (Act::Toggle { .. } | Act::Either { .. }, _, _) => {
-                if self.lit(index, key) {
+                if self.lit(key) {
                     State::On
                 } else {
                     State::Off
@@ -643,6 +673,11 @@ fn breath(time: Duration) -> u8 {
     ((0.75 + 0.25 * turn.cos()) * f32::from(LAMP_FULL)).round() as u8
 }
 
+/// What a key sends, as one name for the switch it works in the game.
+fn sends(act: &Act) -> String {
+    act.strokes().join(" ")
+}
+
 fn parse(keys: &str) -> Stroke {
     // The layout was checked when it loaded.
     Stroke::parse(keys).expect("layout keys are checked on load")
@@ -658,7 +693,22 @@ fn press(stroke: &Stroke, out: &mut impl Output) {
     }
 }
 
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// One deck types at a time, or a chord's modifier would land on a key from
+/// another deck. Whoever waits goes next, even while a spun dial sends a
+/// stream of taps.
+fn keyboard() -> MutexGuard<'static, ()> {
+    static NEXT: Mutex<()> = Mutex::new(());
+    static NOW: Mutex<()> = Mutex::new(());
+    let _next = lock(&NEXT);
+    lock(&NOW)
+}
+
 fn tap(stroke: &Stroke, out: &mut impl Output) {
+    let _turn = keyboard();
     press(stroke, out);
     out.pause(TAP);
     release(stroke, out);
@@ -731,6 +781,61 @@ mod tests {
         // Flight Ready: Num1 down and up on the touch, nothing on release.
         assert_eq!(n.0, ["4Fv", "4F^"]);
         assert_eq!(e.tile(0).unwrap().state, State::On);
+    }
+
+    #[test]
+    fn decks_share_presses_but_not_pages() {
+        let presses = Arc::default();
+        let layout = || Layout::parse(include_str!("../layouts/tim.json")).unwrap();
+        let (mut a, mut b) = (Engine::sharing(layout(), Arc::clone(&presses), true), Engine::sharing(layout(), presses, false));
+        let mut n = Notebook::default();
+        a.handle(&touch(0, true), &mut n);
+        assert_eq!(b.tile(0).unwrap().state, State::On);
+        b.handle(&Event::Button { id: 9, pressed: true }, &mut n);
+        assert_eq!((a.page(), b.page()), ("Flight", "Cargo"));
+        // Flight Ready is the second key on Cargo, and agrees.
+        assert_eq!(b.tile(1).unwrap().state, State::On);
+    }
+
+    #[test]
+    fn only_one_deck_follows_the_game() {
+        let mut layout = Layout::parse(include_str!("../layouts/tim.json")).unwrap();
+        layout.follow.insert("on_foot".to_owned(), "On Foot".to_owned());
+        let presses: Arc<Mutex<Presses>> = Arc::default();
+        let now = Instant::now();
+        let after = [true, false].map(|follows| {
+            let mut e = Engine::sharing(layout.clone(), Arc::clone(&presses), follows);
+            e.set_seen(Seen::OnFoot, now);
+            e.set_seen(Seen::OnFoot, now + ON_FOOT_AFTER);
+            e.page().to_owned()
+        });
+        assert_eq!(after, ["On Foot", "Flight"]);
+    }
+
+    #[test]
+    fn chords_from_two_decks_never_mix() {
+        #[derive(Clone, Default)]
+        struct Slow(Arc<Mutex<Vec<bool>>>);
+        impl Output for Slow {
+            fn key(&mut self, _: Code, down: bool) {
+                lock(&self.0).push(down);
+            }
+            fn wheel(&mut self, _: i32) {}
+            fn app_volume(&mut self, _: &str, _: i32) {}
+            fn pause(&mut self, _: Duration) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+        }
+        let log = Slow::default();
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                let mut out = log.clone();
+                s.spawn(move || (0..5).for_each(|_| tap(&parse("LAlt+O"), &mut out)));
+            }
+        });
+        let log = lock(&log.0);
+        assert_eq!(log.len(), 80);
+        assert!(log.chunks(4).all(|c| c == [true, true, false, false]));
     }
 
     #[test]

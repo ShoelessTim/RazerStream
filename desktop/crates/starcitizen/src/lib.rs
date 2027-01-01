@@ -11,4 +11,5 @@ pub mod keys;
 pub mod layout;
 pub mod looks;
 pub mod output;
+pub mod pages;
 pub mod volume;

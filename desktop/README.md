@@ -37,6 +37,14 @@ moves it to On Foot. Nothing else moves it, and each move happens once, so a
 page picked with a round button stays. It only changes the screen. It never talks to the game and never presses anything on
 its own. Keys marked `unset` in the layout show dimmed until a key is chosen.
 
+Plug in as many Stream Controllers as you like; there is no set limit, and one
+plugged in later joins within a couple of seconds. Each deck has its own page,
+and comes back to it next time (kept in `decks.json` in the app's own folder). A new
+deck opens on the first page, in the order of the round buttons, that no other
+deck has. All decks share one layout and one record of what has been pressed.
+If the layout moves pages to follow the game, only the first deck found moves.
+Give three or more decks a powered USB hub.
+
 Layouts can carry pictures (`icon`, and `icon_on` while lit) and a `pulse`
 colour. The app reads `layout.json` from a "RazerStream Deck" folder on the
 Desktop first, then from its own folder, and reloads it the moment it is
