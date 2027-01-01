@@ -255,14 +255,25 @@ impl Ship {
         .map(|v| v.clamp(0.0, 1.0))
     }
 
-    /// Shield faces arrive as one number, a list, or packed floats in hex.
+    /// The overall shield level is above zero, so the faces cannot all be empty.
+    pub(crate) fn shields_hold(&self) -> bool {
+        self.num("vehicle.state.shields.level") > 0.0
+    }
+
+    /// Shield faces arrive as one number, a list, or packed floats in hex. The
+    /// feed has been seen to garble them, so none at all if any is not a level.
     pub(crate) fn faces(&self) -> Vec<f32> {
+        let faces = self.raw_faces();
+        if faces.iter().all(|v| (0.0..=1.01).contains(v)) { faces } else { vec![] }
+    }
+
+    fn raw_faces(&self) -> Vec<f32> {
         match self.fields.get("vehicle.state.shields.faces") {
             Some(Value::Number(n)) => vec![n.as_f64().unwrap_or(0.0) as f32],
             Some(Value::Array(a)) => a.iter().filter_map(Value::as_f64).map(|v| v as f32).collect(),
             Some(Value::String(hex)) if hex.len() % 8 == 0 => (0..hex.len() / 8)
-                .filter_map(|i| u32::from_str_radix(&hex[i * 8..i * 8 + 8], 16).ok())
-                .map(|v| f32::from_bits(v.swap_bytes()))
+                .map(|i| hex.get(i * 8..i * 8 + 8).and_then(|h| u32::from_str_radix(h, 16).ok()))
+                .map(|v| v.map_or(f32::NAN, |v| f32::from_bits(v.swap_bytes())))
                 .collect(),
             _ => vec![],
         }

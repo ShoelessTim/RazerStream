@@ -53,7 +53,7 @@ The layout's `follow` section turns the page for you:
 | A missile is locked or coming, or the shields or hull take a hit | `under_fire` | Targeting, then back after 15 quiet seconds |
 
 Each move happens once, so a page picked with a round button stays, and the
-page never turns within a second and a half of a touch. Leave a name out to
+page never turns within four seconds of a touch. Leave a name out to
 switch that move off. `guns` exists too, but the game reports it for all normal
 (SCM) flying, so it does not mean a fight. The game does not report targets or
 radar contacts. Knocks with the gear down do not count as `under_fire`, which

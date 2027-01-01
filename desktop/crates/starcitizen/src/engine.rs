@@ -36,7 +36,7 @@ const READING_LINGERS: Duration = Duration::from_secs(2);
 const IGNORED: u8 = 2;
 /// The game does not turn the page this soon after a touch, so a key never
 /// changes under a finger.
-const HANDS_OFF: Duration = Duration::from_millis(1500);
+const HANDS_OFF: Duration = Duration::from_secs(4);
 /// On the ground, or off it, this long before the page follows, so a bounce
 /// turns it once.
 const SETTLED: Duration = Duration::from_secs(2);
@@ -1301,7 +1301,7 @@ mod tests {
         // Never while a finger is at work.
         e.handle(&touch(1, true), &mut n);
         assert_eq!(go(&mut e, 23, mode(5)), "Flight");
-        assert_eq!(go(&mut e, 24, mode(5)), "Targeting");
+        assert_eq!(go(&mut e, 26, mode(5)), "Targeting");
     }
 
     #[test]

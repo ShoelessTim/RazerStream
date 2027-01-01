@@ -127,7 +127,9 @@ impl Watch {
         // The feed leaves out a reading of zero, so a bubble shield that
         // vanishes while powered is an empty one.
         if next.faces.is_empty() && next.shields_on {
-            next.faces = before.faces.iter().map(|(s, _)| (*s, 0.0)).collect();
+            // Unless the overall level says otherwise: then it was garbled.
+            let empty = |v: f32| if ship.shields_hold() { v } else { 0.0 };
+            next.faces = before.faces.iter().map(|(s, v)| (*s, empty(*v))).collect();
         }
         let found = self.changes(&before, &mut next);
         self.before = Some(next);
@@ -348,6 +350,18 @@ mod tests {
         let locked = ship(json!([0.3]), json!({"vehicle.state.annunciators.misl": 5}));
         let hit = ship(json!([0.4]), json!({}));
         assert_eq!(play(1, &[quiet, hit, locked.clone(), locked]), [Alert::ShieldHit(None), Alert::Missile]);
+    }
+
+    #[test]
+    fn garbled_shields_are_not_lost_shields() {
+        let whole = json!({"vehicle.state.shields.level": 1.0});
+        let good = ship(json!("0000803f"), whole.clone());
+        // Seen from the feed: text, a big whole number, or nothing at all.
+        for garbled in [json!("\u{0}?"), json!("zzzz803f"), json!(1_065_353_216), json!(null)] {
+            assert_eq!(play(20, &[good.clone(), ship(garbled, whole.clone()), good.clone()]), []);
+        }
+        // With no overall level either, they really are gone.
+        assert_eq!(play(20, &[good, ship(json!(null), json!({}))]), [Alert::ShieldDown(None)]);
     }
 
     #[test]
