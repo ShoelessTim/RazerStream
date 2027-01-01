@@ -64,7 +64,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some("alert") => {
             let name = args.get(1).ok_or(USAGE)?;
             let config = alerts_config()?.ok_or("there is no alerts.json next to layout.json")?;
-            let command = config.commands.get(name).ok_or(format!("alerts.json has no command for {name}"))?;
+            let command = config.commands.get(name).and_then(|l| l.pick(None, alerts::roll())).ok_or(format!("alerts.json has no command for {name}"))?;
             if !alerts::speak(&config.voiceattack, command)? {
                 return Err("VoiceAttack is not running".into());
             }

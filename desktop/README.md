@@ -64,14 +64,13 @@ cargo run -p starcitizen -- volume                # list each app's volume (Wind
 With an `alerts.json` beside `layout.json`, the app watches the same telemetry
 file and asks VoiceAttack to run a command when a missile locks on or is fired at you, a shield
 face takes a hit or goes down, the hull is damaged, or the shields fill up
-again after one was down. What is said, and how it varies, is up to the command
-in VoiceAttack. It works with no deck plugged in.
+again after one was down. What is said is up to the command in VoiceAttack. It works with no deck plugged in.
 
 ```json
 {
   "voiceattack": "C:\\path\\to\\VoiceAttack.exe",
   "commands": {
-    "missile": "Deck alert missile",
+    "missile": ["Deck alert incoming missile", "Deck alert brace for impact"],
     "missile_lock": "Deck alert missile lock",
     "shield_hit": "Deck alert shield hit",
     "shield_down_left": "Deck alert left shield down",
@@ -82,7 +81,8 @@ in VoiceAttack. It works with no deck plugged in.
 }
 ```
 
-An alert with no command stays silent. `shield_hit` and `shield_down` can end
+An alert with no command stays silent. Give several commands in a list and the
+app picks one each time, never the same twice running. `shield_hit` and `shield_down` can end
 in `_front`, `_back`, `_left` or `_right`. The same alert stays quiet for ten
 seconds after it is spoken, and alerts come at least three seconds apart; a
 missile does not wait for that. The file is read when the app starts. Try one

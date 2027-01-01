@@ -60,9 +60,8 @@ pub enum Count {
 /// The ship's missile warning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Missile {
-    /// A steady light: taken as a lock.
     Locked,
-    /// A flashing light: taken as one on its way.
+    /// A flashing major warning: taken as one on its way.
     Fired,
 }
 
@@ -175,11 +174,16 @@ impl Ship {
         }
     }
 
+    pub fn landed(&self) -> bool {
+        self.num("vehicle.state.flight.state.is_landed") > 0.0
+    }
+
     pub fn missile(&self) -> Option<Missile> {
-        // Cloud Imperium's annunciator states: 3 and 5 flash, 4 and 6 are steady.
+        // Cloud Imperium's annunciator states: 3 and 4 are minor, 5 and 6
+        // major; 3 and 5 flash.
         match self.num("vehicle.state.annunciators.misl") as i64 {
-            3 | 5 => Some(Missile::Fired),
-            4 | 6 => Some(Missile::Locked),
+            5 => Some(Missile::Fired),
+            3 | 4 | 6 => Some(Missile::Locked),
             _ => None,
         }
     }

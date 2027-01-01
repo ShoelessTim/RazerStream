@@ -88,7 +88,8 @@ impl Readings {
         };
         Self {
             class_name: ship.class_name.clone(),
-            shields_on: ship.shows(Signal::Shields),
+            // Navigation mode drops the shields, and so does a landing pad.
+            shields_on: ship.shows(Signal::Shields) && !ship.shows(Signal::NavMode) && !ship.landed(),
             faces,
             hull: ship.gauge(Gauge::Hull),
             missile: ship.missile().map(|m| if m == feed::Missile::Fired { Alert::Missile } else { Alert::MissileLock }),
@@ -149,7 +150,7 @@ impl Watch {
         if let (Some(was), Some(is)) = (before.hull, next.hull.as_mut()) {
             keep_small_losses(was, is, HULL_HIT, || found.push(Alert::HullHit));
         }
-        // Shields switched off by hand also read empty; that is no news.
+        // Shields switched off or dropped on purpose also read empty; that is no news.
         if !(before.shields_on && next.shields_on) || before.faces.len() != next.faces.len() {
             self.forget_shields();
             return found;
@@ -200,8 +201,36 @@ fn keep_small_losses(was: f32, is: &mut f32, enough: f32, hit: impl FnOnce()) {
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub voiceattack: PathBuf,
-    /// An alert that is not named here stays silent.
-    pub commands: BTreeMap<String, String>,
+    /// One command, or several to pick from so it does not get stale. An
+    /// alert that is not named here stays silent.
+    pub commands: BTreeMap<String, Lines>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub enum Lines {
+    One(String),
+    Several(Vec<String>),
+}
+
+impl Lines {
+    /// Picks one by `roll`, never the one spoken last if there is another.
+    pub fn pick(&self, last: Option<&str>, roll: usize) -> Option<&str> {
+        let all = match self {
+            Lines::One(line) => return Some(line),
+            Lines::Several(all) => all,
+        };
+        let fresh: Vec<_> = all.iter().filter(|l| Some(l.as_str()) != last).collect();
+        match fresh.len() {
+            0 => all.first().map(String::as_str),
+            n => Some(fresh[roll % n]),
+        }
+    }
+}
+
+/// A number to pick a line by. The clock is random enough for that.
+pub fn roll() -> usize {
+    SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).map_or(0, |t| (t.as_nanos() / 1000) as usize)
 }
 
 /// Most urgent first.
@@ -220,8 +249,8 @@ impl Config {
         Ok(config)
     }
 
-    pub fn command(&self, alert: Alert) -> Option<&str> {
-        alert.names().iter().find_map(|n| self.commands.get(n)).map(String::as_str)
+    pub fn lines(&self, alert: Alert) -> Option<&Lines> {
+        alert.names().iter().find_map(|n| self.commands.get(n))
     }
 }
 
@@ -229,10 +258,15 @@ impl Config {
 /// itself, so alerts work with no deck plugged in.
 pub fn run(config: &Config, feed: &Path, every: Duration, mut log: impl FnMut(String)) {
     let mut watch = Watch::default();
+    let mut last: HashMap<Alert, String> = HashMap::new();
     loop {
         let seen = feed::look(feed, SystemTime::now());
         if let Some(alert) = watch.see(&seen, Instant::now()) {
-            match config.command(alert) {
+            let line = config.lines(alert).and_then(|l| l.pick(last.get(&alert).map(String::as_str), roll()));
+            if let Some(line) = line {
+                last.insert(alert, line.to_owned());
+            }
+            match line {
                 Some(command) => match speak(&config.voiceattack, command) {
                     Ok(true) => log(format!("alert {alert:?}: asked VoiceAttack for \"{command}\"")),
                     Ok(false) => log(format!("alert {alert:?}: VoiceAttack is not running")),
@@ -330,6 +364,23 @@ mod tests {
     }
 
     #[test]
+    fn several_lines_take_turns_without_repeating() {
+        let c = Config::parse(r#"{"voiceattack":"v","commands":{"missile":["a","b","c"],"hull_hit":["d"]}}"#).unwrap();
+        let missile = c.lines(Alert::Missile).unwrap();
+        assert!((0..9).all(|roll| missile.pick(Some("b"), roll) != Some("b")));
+        assert_eq!((missile.pick(Some("b"), 0), missile.pick(Some("b"), 1)), (Some("a"), Some("c")));
+        assert_eq!(c.lines(Alert::HullHit).unwrap().pick(Some("d"), 5), Some("d"));
+    }
+
+    #[test]
+    fn navigation_mode_and_landing_drop_shields_in_silence() {
+        let up = ship(json!([1.0]), json!({"vehicle.state.master_mode.mode": 2}));
+        let nav = ship(json!([0.0]), json!({"vehicle.state.master_mode.mode": 1}));
+        let landed = ship(json!([0.0]), json!({"vehicle.state.flight.state.is_landed": true}));
+        assert_eq!(play(5, &[up.clone(), nav, up.clone(), landed, up]), []);
+    }
+
+    #[test]
     fn repeated_hits_are_hushed_and_small_ones_add_up() {
         let s = |v: f32| ship(json!([v]), json!({}));
         assert_eq!(play(3, &[s(1.0), s(0.9), s(0.8), s(0.7)]), [Alert::ShieldHit(None)]);
@@ -356,9 +407,10 @@ mod tests {
     #[test]
     fn the_config_falls_back_from_a_side_to_the_plain_alert() {
         let c = Config::parse(r#"{"voiceattack":"VoiceAttack.exe","commands":{"shield_hit":"a","shield_hit_left":"b"}}"#).unwrap();
-        assert_eq!(c.command(Alert::ShieldHit(Some(Side::Left))), Some("b"));
-        assert_eq!(c.command(Alert::ShieldHit(Some(Side::Front))), Some("a"));
-        assert_eq!(c.command(Alert::Missile), None);
+        let line = |alert| c.lines(alert).and_then(|l| l.pick(None, 0));
+        assert_eq!(line(Alert::ShieldHit(Some(Side::Left))), Some("b"));
+        assert_eq!(line(Alert::ShieldHit(Some(Side::Front))), Some("a"));
+        assert_eq!(line(Alert::Missile), None);
         assert!(Config::parse(r#"{"voiceattack":"v","commands":{"misile":"a"}}"#).is_err());
         assert!(Config::parse(r#"{"voiceattack":"v","commands":{"missile_left":"a"}}"#).is_err());
     }
