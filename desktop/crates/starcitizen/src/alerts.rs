@@ -89,7 +89,9 @@ impl Readings {
         Self {
             class_name: ship.class_name.clone(),
             // Navigation mode drops the shields, and so does a landing pad.
-            shields_on: ship.shows(Signal::Shields) && !ship.shows(Signal::NavMode) && !ship.landed(),
+            // Seen in flight: the shield light reads off about half a second
+            // before the generators do, while the faces already drain.
+            shields_on: ship.shows(Signal::Shields) && !ship.shields_light_off() && !ship.shows(Signal::NavMode) && !ship.landed(),
             faces,
             hull: ship.gauge(Gauge::Hull),
             missile: ship.missile().map(|m| if m == feed::Missile::Fired { Alert::Missile } else { Alert::MissileLock }),
@@ -370,6 +372,17 @@ mod tests {
         assert!((0..9).all(|roll| missile.pick(Some("b"), roll) != Some("b")));
         assert_eq!((missile.pick(Some("b"), 0), missile.pick(Some("b"), 1)), (Some("a"), Some("c")));
         assert_eq!(c.lines(Alert::HullHit).unwrap().pick(Some("d"), 5), Some("d"));
+    }
+
+    #[test]
+    fn a_shutdown_seen_in_flight_is_not_a_hit() {
+        let s = |v: f32, light: i32, on: i32| {
+            ship(json!([v]), json!({"vehicle.state.annunciators.shld": light, "vehicle.state.power.shield_generators": on}))
+        };
+        assert_eq!(play(1, &[s(1.0, 1, 1), s(0.9091, 2, 1), s(0.808, 2, 0), s(0.0, 2, 0)]), []);
+        // The one hull loss recorded: shields barely moved and then shut down.
+        let hurt = |v: f32, light: i32| ship(json!([v]), json!({"vehicle.state.health": 0.7371, "vehicle.state.annunciators.shld": light}));
+        assert_eq!(play(1, &[s(1.0, 1, 1), hurt(0.9688, 1), hurt(0.9041, 2)]), [Alert::HullHit]);
     }
 
     #[test]

@@ -174,6 +174,11 @@ impl Ship {
         }
     }
 
+    /// The shield light reads "powered off".
+    pub(crate) fn shields_light_off(&self) -> bool {
+        self.num("vehicle.state.annunciators.shld") as i64 == 2
+    }
+
     pub fn landed(&self) -> bool {
         self.num("vehicle.state.flight.state.is_landed") > 0.0
     }
