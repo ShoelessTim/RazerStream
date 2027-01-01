@@ -35,7 +35,7 @@ while a missile is locked on. Sitting at a ship's controls moves the deck to
 Flight, mining mode moves it to Mining, and a few seconds out of the seat
 moves it to On Foot. Nothing else moves it, and each move happens once, so a
 page picked with a round button stays. It only changes the screen. It never talks to the game and never presses anything on
-its own. Keys marked `unset` in the layout show dimmed until a key is chosen.
+its own, apart from asking VoiceAttack for a spoken alert if you set one up. Keys marked `unset` in the layout show dimmed until a key is chosen.
 
 Plug in as many Stream Controllers as you like; there is no set limit, and one
 plugged in later joins within a couple of seconds. Each deck has its own page,
@@ -58,6 +58,36 @@ cargo run -p starcitizen -- preview looks.png     # every ship look; no deck nee
 cargo run -p starcitizen -- run                   # drive the deck (Windows sends keys)
 cargo run -p starcitizen -- volume                # list each app's volume (Windows)
 ```
+
+### Spoken alerts
+
+With an `alerts.json` beside `layout.json`, the app watches the same telemetry
+file and asks VoiceAttack to run a command when a missile locks on or is fired at you, a shield
+face takes a hit or goes down, the hull is damaged, or the shields fill up
+again after one was down. What is said is up to the command in VoiceAttack. It works with no deck plugged in.
+
+```json
+{
+  "voiceattack": "C:\\path\\to\\VoiceAttack.exe",
+  "commands": {
+    "missile": ["Deck alert incoming missile", "Deck alert brace for impact"],
+    "missile_lock": "Deck alert missile lock",
+    "shield_hit": "Deck alert shield hit",
+    "shield_down_left": "Deck alert left shield down",
+    "shield_down": "Deck alert shield down",
+    "hull_hit": "Deck alert hull hit",
+    "shields_back": "Deck alert shields back"
+  }
+}
+```
+
+An alert with no command stays silent. Give several commands in a list and the
+app picks one each time, never the same twice running. `shield_hit` and `shield_down` can end
+in `_front`, `_back`, `_left` or `_right`. The same alert stays quiet for ten
+seconds after it is spoken, and alerts come at least three seconds apart; a
+missile does not wait for that. The file is read when the app starts. Try one
+with `rstream-starcitizen alert missile`. Alerts are only as prompt as the
+telemetry file.
 
 Close the Logitech software first: only one program can hold the deck. Not
 built yet: a target-info key (the game's feed does not report targets).
