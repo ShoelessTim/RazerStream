@@ -116,6 +116,12 @@ pub fn read(path: &Path, now: SystemTime) -> Option<Ship> {
 }
 
 impl Ship {
+    #[cfg(test)]
+    pub(crate) fn from_fields(fields: Map<String, Value>) -> Self {
+        let text = |k: &str| fields.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
+        Self { class_name: text("vehicle.state.class_name"), manufacturer: text("vehicle.state.manufacturer"), fields }
+    }
+
     fn num(&self, key: &str) -> f64 {
         match self.fields.get(key) {
             Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0),
@@ -197,7 +203,7 @@ impl Ship {
     }
 
     /// Shield faces arrive as one number, a list, or packed floats in hex.
-    fn faces(&self) -> Vec<f32> {
+    pub(crate) fn faces(&self) -> Vec<f32> {
         match self.fields.get("vehicle.state.shields.faces") {
             Some(Value::Number(n)) => vec![n.as_f64().unwrap_or(0.0) as f32],
             Some(Value::Array(a)) => a.iter().filter_map(Value::as_f64).map(|v| v as f32).collect(),

@@ -3,7 +3,7 @@ use starcitizen::draw::{self, Fonts, Picture};
 use starcitizen::engine::{Engine, Presses, State, StripView, TileView};
 use starcitizen::layout::Layout;
 use starcitizen::looks::{self, MAKERS};
-use starcitizen::{feed, output::System, pages::Pages, volume};
+use starcitizen::{alerts, feed, output::System, pages::Pages, volume};
 use std::error::Error;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -16,6 +16,7 @@ rstream-starcitizen run [--for SECONDS] [--events] [--layout FILE] [--feed FILE]
 rstream-starcitizen check [--layout FILE]               load a layout and report mistakes
 rstream-starcitizen preview PNG [--page NAME] [--layout FILE]   draw every ship look; no deck needed
 rstream-starcitizen volume [APP STEP]                   list app volumes, or move one by STEP percent
+rstream-starcitizen alert NAME                          try one spoken alert from alerts.json, such as missile
 
 Unofficial; not affiliated with or endorsed by Cloud Imperium Games.
 Close the Logitech/Loupedeck software first: only one program can hold the deck.";
@@ -60,8 +61,28 @@ fn main() -> Result<(), Box<dyn Error>> {
             }
             Ok(())
         }
+        Some("alert") => {
+            let name = args.get(1).ok_or(USAGE)?;
+            let config = alerts_config()?.ok_or("there is no alerts.json next to layout.json")?;
+            let command = config.commands.get(name).ok_or(format!("alerts.json has no command for {name}"))?;
+            if !alerts::speak(&config.voiceattack, command)? {
+                return Err("VoiceAttack is not running".into());
+            }
+            println!("asked VoiceAttack for \"{command}\"");
+            Ok(())
+        }
         _ => Err(USAGE.into()),
     }
+}
+
+/// alerts.json from the folders layout.json is looked for in. None: there is
+/// no such file, so nothing is spoken.
+fn alerts_config() -> Result<Option<alerts::Config>, String> {
+    let files = default_layouts().into_iter().map(|p| p.with_file_name("alerts.json"));
+    let Some(path) = files.into_iter().find(|p| p.exists()) else { return Ok(None) };
+    let wrong = |e: String| format!("{}: {e}", path.display());
+    let text = std::fs::read_to_string(&path).map_err(|e| wrong(e.to_string()))?;
+    alerts::Config::parse(&text).map(Some).map_err(wrong)
 }
 
 fn load_layout(path: &Path) -> Result<Layout, String> {
@@ -117,6 +138,15 @@ fn run(layout: Layout, file: Option<PathBuf>, feed: Option<PathBuf>, options: Ru
     match &feed {
         Some(f) => say!("reading ship state from {}", f.display()),
         None => say!("no feed file; keys will count presses"),
+    }
+    match (alerts_config(), &feed) {
+        (Ok(Some(config)), Some(feed)) => {
+            let feed = feed.clone();
+            say!("spoken alerts are on: {}", config.commands.keys().cloned().collect::<Vec<_>>().join(", "));
+            std::thread::spawn(move || alerts::run(&config, &feed, FEED_EVERY, |line| say!("{line}")));
+        }
+        (Err(e), _) => say!("spoken alerts are off: {e}"),
+        _ => {}
     }
     let shared = Arc::new(Shared {
         file,
