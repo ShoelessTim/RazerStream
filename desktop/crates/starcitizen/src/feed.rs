@@ -292,13 +292,15 @@ impl Ship {
             Count::Decoys => 1.0,
             Count::Noise => 2.0,
         };
-        if kinds.is_empty() {
+        // The feed keeps only the last pod it was told of, so a kind that is
+        // not listed may still be aboard.
+        if !kinds.contains(&wanted) {
             return None;
         }
         // An empty pod leaves its amount out, so pairs only line up when
         // nothing is missing, or when every pod is empty.
         if amounts.is_empty() {
-            return kinds.contains(&wanted).then_some(0);
+            return Some(0);
         }
         if amounts.len() != kinds.len() {
             return None;
@@ -377,6 +379,11 @@ mod tests {
         let ship = read(&path, now).unwrap();
         assert_eq!(ship.gauge(Gauge::ShieldLeft), Some(0.4));
         assert_eq!(ship.count(Count::Decoys), None);
+        let (path, now) = write(
+            r#"{"t":1000000,"vehicle.state.class_name":"RSI_Clipper","weapons.countermeasures.type":2,"weapons.countermeasures.amount":6}"#,
+        );
+        let last_pod_only = read(&path, now).unwrap();
+        assert_eq!((last_pod_only.count(Count::Decoys), last_pod_only.count(Count::Noise)), (None, Some(6)));
         assert_eq!(ship.gauge(Gauge::Hull), None);
     }
 
