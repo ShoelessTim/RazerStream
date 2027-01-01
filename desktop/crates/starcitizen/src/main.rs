@@ -1,16 +1,18 @@
 use deck::{Command, Deck, Event, TILE_COUNT};
 use starcitizen::draw::{self, Fonts, Picture};
-use starcitizen::engine::{Engine, State, StripView, TileView};
+use starcitizen::engine::{Engine, Presses, State, StripView, TileView};
 use starcitizen::layout::Layout;
 use starcitizen::looks::{self, MAKERS};
-use starcitizen::{feed, output::System, volume};
+use starcitizen::{feed, output::System, pages::Pages, volume};
 use std::error::Error;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
 const USAGE: &str = "\
 rstream-starcitizen run [--for SECONDS] [--events] [--layout FILE] [--feed FILE]
-                                                        drive the deck; --events logs every press
+                                                        drive every deck plugged in; --events logs every press
 rstream-starcitizen check [--layout FILE]               load a layout and report mistakes
 rstream-starcitizen preview PNG [--page NAME] [--layout FILE]   draw every ship look; no deck needed
 rstream-starcitizen volume [APP STEP]                   list app volumes, or move one by STEP percent
@@ -19,6 +21,8 @@ Unofficial; not affiliated with or endorsed by Cloud Imperium Games.
 Close the Logitech/Loupedeck software first: only one program can hold the deck.";
 
 const FEED_EVERY: Duration = Duration::from_millis(250);
+/// How often to look for a deck that was just plugged in.
+const LOOK_EVERY: Duration = Duration::from_secs(2);
 /// Volumes also change outside the deck, so they are read on a timer too.
 const MIX_EVERY: Duration = Duration::from_millis(500);
 
@@ -60,7 +64,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
 }
 
-fn load_layout(path: &std::path::Path) -> Result<Layout, String> {
+fn load_layout(path: &Path) -> Result<Layout, String> {
     let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut l = Layout::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?;
     l.base = path.parent().map(PathBuf::from);
@@ -73,11 +77,14 @@ fn load_layout(path: &std::path::Path) -> Result<Layout, String> {
 /// Windows, ~/Library/Application Support/RazerStream on a Mac).
 fn default_layouts() -> Vec<PathBuf> {
     let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
-    let own = match std::env::var_os("LOCALAPPDATA") {
+    [home.map(|h| h.join("Desktop").join("RazerStream Deck")), own_folder()].into_iter().flatten().map(|d| d.join("layout.json")).collect()
+}
+
+fn own_folder() -> Option<PathBuf> {
+    match std::env::var_os("LOCALAPPDATA") {
         Some(local) => Some(PathBuf::from(local).join("RazerStream")),
-        None => home.as_ref().map(|h| h.join("Library/Application Support/RazerStream")),
-    };
-    [home.map(|h| h.join("Desktop").join("RazerStream Deck")), own].into_iter().flatten().map(|d| d.join("layout.json")).collect()
+        None => std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support/RazerStream")),
+    }
 }
 
 /// Where Tim's telemetry feed writes on his PC.
@@ -111,23 +118,88 @@ fn run(layout: Layout, file: Option<PathBuf>, feed: Option<PathBuf>, options: Ru
         Some(f) => say!("reading ship state from {}", f.display()),
         None => say!("no feed file; keys will count presses"),
     }
-    let mut engine = Engine::new(layout);
-    let done = || options.stop.is_some_and(|t| Instant::now() >= t);
-    while !done() {
-        match Deck::connect() {
-            Ok(deck) => {
-                say!("deck connected");
-                match drive(deck, &mut engine, file.as_deref(), feed.as_deref(), options) {
-                    Ok(()) => break,
-                    Err(e) => say!("deck lost: {e}"),
-                }
-            }
-            Err(e) => say!("{e}; is other deck software still running? trying again"),
+    let shared = Arc::new(Shared {
+        file,
+        feed,
+        options,
+        pages: Mutex::new(Pages::load(own_folder().map(|d| d.join("decks.json")))),
+        mix: Mutex::new((None, volume::Mix::default())),
+    });
+    let presses: Arc<Mutex<Presses>> = Arc::default();
+    // One thread for each deck: a slow one never holds up the rest.
+    let mut running: Vec<(String, JoinHandle<()>)> = Vec::new();
+    // The deck that follows the game: the first one found.
+    let mut leader = None;
+    let mut trouble = String::new();
+    while !options.stop.is_some_and(|t| Instant::now() >= t) {
+        running.retain(|(_, thread)| !thread.is_finished());
+        let (found, problem) = match deck::find_all() {
+            Ok(found) if found.is_empty() => (found, "no Stream Controller found; waiting for one".to_owned()),
+            Ok(found) => (found, String::new()),
+            Err(e) => (Vec::new(), format!("could not look for decks: {e}")),
+        };
+        if trouble != problem && !problem.is_empty() {
+            say!("{problem}");
         }
-        std::thread::sleep(Duration::from_secs(2));
+        trouble = problem;
+        for deck in found {
+            if running.iter().any(|(port, _)| *port == deck.port) {
+                continue;
+            }
+            let follows = leader.get_or_insert_with(|| deck.id.clone()) == &deck.id;
+            // A layout saved since the start is the one to use.
+            let layout = shared.file.as_deref().and_then(|f| load_layout(f).ok()).unwrap_or_else(|| layout.clone());
+            let page = locked(&shared.pages).open(&deck.id, &layout);
+            let mut engine = Engine::sharing(layout, Arc::clone(&presses), follows);
+            engine.show_page(&page)?;
+            let (shared, port) = (Arc::clone(&shared), deck.port.clone());
+            let thread = std::thread::spawn(move || {
+                let id = deck.id;
+                match Deck::connect_to(&deck.port) {
+                    Ok(open) => {
+                        say!("deck {id} connected on {}, page {page}", deck.port);
+                        if let Err(e) = drive(open, &id, &mut engine, &shared) {
+                            say!("deck {id} lost: {e}");
+                        }
+                    }
+                    Err(e) => say!("deck {id}: {e}; is other deck software still running? trying again"),
+                }
+            });
+            running.push((port, thread));
+        }
+        let left = options.stop.map_or(LOOK_EVERY, |t| t.saturating_duration_since(Instant::now()));
+        std::thread::sleep(LOOK_EVERY.min(left));
+    }
+    for (_, thread) in running {
+        let _ = thread.join();
     }
     say!("stopped");
     Ok(())
+}
+
+/// What every deck's thread uses.
+struct Shared {
+    file: Option<PathBuf>,
+    feed: Option<PathBuf>,
+    options: RunOptions,
+    pages: Mutex<Pages>,
+    /// The latest volumes and when they were read.
+    mix: Mutex<(Option<Instant>, volume::Mix)>,
+}
+
+impl Shared {
+    /// The volumes, read once for all the decks. `fresh` reads them again now.
+    fn mix(&self, fresh: bool) -> volume::Mix {
+        let mut mix = locked(&self.mix);
+        if fresh || mix.0.is_none_or(|t| t.elapsed() >= MIX_EVERY) {
+            *mix = (Some(Instant::now()), volume::mix());
+        }
+        mix.1.clone()
+    }
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 #[derive(Default, PartialEq)]
@@ -139,11 +211,11 @@ struct Shown {
 
 fn drive<P: std::io::Read + std::io::Write>(
     mut deck: Deck<P>,
+    id: &str,
     engine: &mut Engine,
-    file: Option<&std::path::Path>,
-    feed: Option<&std::path::Path>,
-    options: RunOptions,
+    shared: &Shared,
 ) -> std::io::Result<()> {
+    let (file, feed, options) = (shared.file.as_deref(), shared.feed.as_deref(), shared.options);
     deck.send(&Command::Brightness(8))?;
     let mut fonts = Fonts::default();
     // Nothing has been drawn on a fresh connection, so draw everything once.
@@ -157,19 +229,20 @@ fn drive<P: std::io::Read + std::io::Write>(
         if options.stop.is_some_and(|t| Instant::now() >= t) {
             return Ok(());
         }
+        let mut turned = false;
         for event in deck.poll()? {
             if options.events {
-                say!("{:6.1}s {event:?} on page {}", started.elapsed().as_secs_f32(), engine.page());
+                say!("{:6.1}s deck {id} {event:?} on page {}", started.elapsed().as_secs_f32(), engine.page());
             }
             // A short tap on every touch. Buttons and dials click by themselves.
             if matches!(event, Event::TouchStart { .. }) {
                 deck.send(&Command::Vibrate(0x01))?;
             }
             engine.handle(&event, &mut System);
-            next_mix = Instant::now();
+            turned |= matches!(event, Event::Knob { .. } | Event::Button { .. });
         }
-        if Instant::now() >= next_mix {
-            engine.set_mix(volume::mix());
+        if turned || Instant::now() >= next_mix {
+            engine.set_mix(shared.mix(turned));
             next_mix = Instant::now() + MIX_EVERY;
         }
         // A saved layout takes over at once; a broken one is reported and skipped.
@@ -181,9 +254,9 @@ fn drive<P: std::io::Read + std::io::Write>(
                         engine.set_layout(l);
                         fonts.forget_pictures();
                         first = true;
-                        say!("layout reloaded");
+                        say!("deck {id}: layout reloaded");
                     }
-                    Some(Err(e)) => say!("layout not reloaded: {e}"),
+                    Some(Err(e)) => say!("deck {id}: layout not reloaded: {e}"),
                     None => {}
                 }
             }
@@ -193,6 +266,7 @@ fn drive<P: std::io::Read + std::io::Write>(
             engine.set_seen(feed::look(path, SystemTime::now()), Instant::now());
             next_read = Instant::now() + FEED_EVERY;
         }
+        locked(&shared.pages).set(id, engine.page());
         engine.animate(started.elapsed());
         let glow = draw::glow(started.elapsed().as_millis());
         let now = Shown {
@@ -280,4 +354,78 @@ fn preview(layout: Layout, png: &str, page: Option<String>) -> Result<(), Box<dy
     sheet.save_png(png)?;
     println!("wrote {png}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{self, Read, Write};
+
+    /// A pretend deck: it answers the handshake, presses one round button and
+    /// keeps what it was sent.
+    struct Pretend {
+        reads: Vec<Vec<u8>>,
+        sent: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl Read for Pretend {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            let Some(bytes) = self.reads.pop() else {
+                std::thread::sleep(Duration::from_millis(20));
+                return Err(io::ErrorKind::TimedOut.into());
+            };
+            buf[..bytes.len()].copy_from_slice(&bytes);
+            Ok(bytes.len())
+        }
+    }
+
+    impl Write for Pretend {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            locked(&self.sent).extend(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn six_decks_run_at_once_each_on_its_own_page() {
+        let layout = Layout::parse(include_str!("../layouts/tim.json")).unwrap();
+        let shared = Shared {
+            file: None,
+            feed: None,
+            options: RunOptions { stop: Some(Instant::now() + Duration::from_secs(3)), events: false },
+            pages: Mutex::new(Pages::load(None)),
+            mix: Mutex::new((None, volume::Mix::default())),
+        };
+        let presses: Arc<Mutex<Presses>> = Arc::default();
+        let names = ["a", "b", "c", "d", "e", "f"];
+        let pages: Vec<(String, usize)> = std::thread::scope(|s| {
+            let opened = names.map(|id| (id, locked(&shared.pages).open(id, &layout)));
+            let threads = opened.map(|(id, page)| {
+                let mut engine = Engine::sharing(layout.clone(), Arc::clone(&presses), id == "a");
+                engine.show_page(&page).unwrap();
+                let shared = &shared;
+                s.spawn(move || {
+                    let sent = Arc::default();
+                    // Deck a also presses round button 4, for On Foot.
+                    let press = vec![0x82, 5, 5, 0, 0, 10, 0];
+                    let mut reads = vec![b"HTTP/1.1 101\r\n\r\n".to_vec()];
+                    if id == "a" {
+                        reads.insert(0, press);
+                    }
+                    let deck = Deck::open(Pretend { reads, sent: Arc::clone(&sent) }).unwrap();
+                    drive(deck, id, &mut engine, shared).unwrap();
+                    let bytes = locked(&sent).len();
+                    (engine.page().to_owned(), bytes)
+                })
+            });
+            threads.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        let shown: Vec<&str> = pages.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(shown, ["On Foot", "Mining", "Cargo", "On Foot", "Targeting", "Flight"]);
+        // Every deck got all twelve keys, 16,200 bytes each, in the time one takes.
+        assert!(pages.iter().all(|(_, bytes)| *bytes > 12 * 16_200), "{pages:?}");
+    }
 }
