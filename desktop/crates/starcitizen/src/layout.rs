@@ -6,6 +6,10 @@ use crate::keys::Stroke;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 
+/// What besides a mode can move the deck: sitting at a ship's controls,
+/// leaving them, touching down, lifting off, and coming under fire.
+pub const MOMENTS: [&str; 5] = ["seated", "on_foot", "landed", "took_off", "under_fire"];
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct Layout {
     pub start: String,
@@ -13,7 +17,7 @@ pub struct Layout {
     pub right_dials: [Option<Dial>; 3],
     pub pages: BTreeMap<String, Page>,
     /// Pages the deck moves to when you switch into a mode in the game, or
-    /// on "seated" (sitting at a ship's controls) and "on_foot" (leaving them).
+    /// when one of MOMENTS happens.
     #[serde(default)]
     pub follow: BTreeMap<String, String>,
     /// The folder the layout was read from, for icons.
@@ -153,9 +157,11 @@ impl Layout {
             self.pages.contains_key(name).then_some(()).ok_or(format!("no page called {name:?}"))
         };
         page(&self.start)?;
-        for (mode, p) in self.follow.iter().filter(|(m, _)| !matches!(m.as_str(), "seated" | "on_foot")) {
-            serde_json::from_value::<Mode>(serde_json::Value::String(mode.clone()))
-                .map_err(|_| format!("follow: no game mode called {mode:?}"))?;
+        for (what, p) in &self.follow {
+            if !MOMENTS.contains(&what.as_str()) {
+                serde_json::from_value::<Mode>(serde_json::Value::String(what.clone()))
+                    .map_err(|_| format!("follow: no game mode or moment called {what:?}"))?;
+            }
             page(p)?;
         }
         for key in self.pages.values().flat_map(|p| p.keys.iter().flatten()) {
@@ -163,9 +169,6 @@ impl Layout {
             if let Some(icon) = named.filter(|i| crate::icons::find(i).is_none()) {
                 return Err(format!("{}: no icon called {icon:?}", key.label));
             }
-        }
-        for p in ["seated", "on_foot"].iter().filter_map(|m| self.follow.get(*m)) {
-            page(p)?;
         }
         let mut acts: Vec<&Act> = vec![];
         for b in self.buttons.iter().flatten() {

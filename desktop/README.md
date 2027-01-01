@@ -31,19 +31,41 @@ frame and lettering of the ship's maker, and toggle keys show the ship's real
 state (gear, lights, VTOL, doors, power, quantum, missile warning) from a
 telemetry file on the same PC. The Targeting page adds live shield bars per
 face, hull health, decoy and noise counts, and the round buttons flash red
-while a missile is locked on. Sitting at a ship's controls moves the deck to
-Flight, mining mode moves it to Mining, and a few seconds out of the seat
-moves it to On Foot. Nothing else moves it, and each move happens once, so a
-page picked with a round button stays. It only changes the screen. It never talks to the game and never presses anything on
-its own. Keys marked `unset` in the layout show dimmed until a key is chosen.
+while a missile is locked on. It only changes the screen. It never talks to
+the game and never presses anything on its own.
+
+A key that follows the game turns grey when the game says nothing about it: NO
+SHIP when you are out of the seat, NO DATA when the readings are over ten
+seconds old by the game's own clock, and N/A when this ship does not report it,
+or when its reading ignored two presses in a row. Other on/off keys count
+presses, and that count is cleared when you leave the ship.
+
+The layout's `follow` section turns the page for you:
+
+| When | Name | Default page |
+|---|---|---|
+| You sit at a ship's controls | `seated` | Flight |
+| You have left them for a few seconds | `on_foot` | On Foot |
+| The ship has been down for two seconds | `landed` | Cargo |
+| It has been off the ground for two seconds | `took_off` | Flight |
+| You switch to mining, salvage, missile, scanning or quantum mode | `mining`, `salvage`, `missiles`, `scanning`, `quantum` | Mining and Targeting (the rest are off) |
+| A missile is coming or you are being hit | `under_fire` | Targeting, then back after 15 quiet seconds |
+
+Each move happens once, so a page picked with a round button stays, and the
+page never turns within a second and a half of a touch. Leave a name out to
+switch that move off. `guns` exists too, but the game reports it for all normal
+(SCM) flying, so it does not mean a fight. The game does not report targets or
+radar contacts. `under_fire` has not been seen working in the game yet.
+
+Keys marked `unset` in the layout show dimmed until a key is chosen.
 
 Plug in as many Stream Controllers as you like; there is no set limit, and one
 plugged in later joins within a couple of seconds. Each deck has its own page,
 and comes back to it next time (kept in `decks.json` in the app's own folder). A new
 deck opens on the first page, in the order of the round buttons, that no other
 deck has. All decks share one layout and one record of what has been pressed.
-If the layout moves pages to follow the game, only the first deck found moves.
-Give three or more decks a powered USB hub.
+If the layout moves pages to follow the game, only the first deck found moves; the
+others stay put. Give three or more decks a powered USB hub.
 
 Layouts can carry pictures (`icon`, and `icon_on` while lit) and a `pulse`
 colour. The app reads `layout.json` from a "RazerStream Deck" folder on the

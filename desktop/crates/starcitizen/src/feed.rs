@@ -10,10 +10,13 @@ use serde_json::{Map, Value};
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// Older than this, the feed has stopped and the deck goes back to counting.
-pub const STALE: Duration = Duration::from_secs(30);
+/// Older than this, a reading says nothing about the ship now.
+pub const STALE: Duration = Duration::from_secs(10);
+/// The game stamps its frames with real time once you are in the world. At the
+/// menu the same field is a small count, which is no date at all.
+const REAL_TIME_MS: f64 = 1e12;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Signal {
     Gear,
@@ -67,6 +70,7 @@ pub enum Mode {
     Scanning,
     Mining,
     Quantum,
+    Salvage,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -79,7 +83,7 @@ pub struct Ship {
 /// What the feed says about the player right now.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Seen {
-    /// Missing, stale or half written: nothing can be said.
+    /// Missing, stale, half written or at the menu: nothing can be said.
     Nothing,
     /// A fresh feed with no ship: out of the seat.
     OnFoot,
@@ -91,8 +95,12 @@ pub fn look(path: &Path, now: SystemTime) -> Seen {
     let fresh = || -> Option<Map<String, Value>> {
         let fields: Map<String, Value> = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
         let written = fields.get("t")?.as_f64()?;
-        let age = now.duration_since(UNIX_EPOCH).ok()?.as_secs_f64() - written;
-        (-5.0..STALE.as_secs_f64()).contains(&age).then_some(fields)
+        let now = now.duration_since(UNIX_EPOCH).ok()?.as_secs_f64();
+        let fresh = |at: f64| (-5.0..STALE.as_secs_f64()).contains(&(now - at));
+        // A file just written can still hold an old frame, so the game's own
+        // clock has the last word.
+        let built = fields.get("header.game_time_unix_ms").and_then(Value::as_f64).filter(|ms| *ms > REAL_TIME_MS);
+        (fresh(written) && built.is_none_or(|ms| fresh(ms / 1000.0))).then_some(fields)
     };
     let Some(fields) = fresh() else { return Seen::Nothing };
     let text = |k: &str| fields.get(k).and_then(Value::as_str).map(str::to_owned);
@@ -102,7 +110,12 @@ pub fn look(path: &Path, now: SystemTime) -> Seen {
             manufacturer: text("vehicle.state.manufacturer").unwrap_or_default(),
             fields,
         }),
-        None => Seen::OnFoot,
+        // 1 is walking and 2 is floating. 3 is a seat with no ship to read,
+        // such as a passenger's or one still waking up; the menu has none.
+        None => match fields.get("actor.state.locomotion").and_then(Value::as_f64) {
+            Some(1.0 | 2.0) => Seen::OnFoot,
+            _ => Seen::Nothing,
+        },
     }
 }
 
@@ -125,13 +138,30 @@ impl Ship {
     }
 
     /// Whether the feed can say anything about this signal. The feed leaves out
-    /// zero and false values, so a missing field means off for most signals;
-    /// but a missing transformation is unspecified, not stowed.
+    /// zero and false values, so a missing switch means off. But zero is not a
+    /// state for these: up, down, open and closed all have numbers of their
+    /// own, so a missing one means the ship does not say.
     pub fn reports(&self, signal: Signal) -> bool {
-        match signal {
-            Signal::Transformation => self.fields.contains_key("vehicle.state.flight.state.transformation"),
-            _ => true,
-        }
+        let field = match signal {
+            Signal::Gear => "vehicle.state.flight.state.gear",
+            Signal::Vtol => "vehicle.state.flight.state.vtol",
+            Signal::Transformation => "vehicle.state.flight.state.transformation",
+            Signal::DoorsOpen => "vehicle.state.doors.open_state",
+            Signal::NavMode => "vehicle.state.master_mode.mode",
+            _ => return true,
+        };
+        self.num(field) > 0.0
+    }
+
+    /// Resting on a surface. None for a vehicle with no flight readings.
+    pub fn landed(&self) -> Option<bool> {
+        let flies = self.fields.keys().any(|k| k.starts_with("vehicle.state.flight."));
+        flies.then(|| self.num("vehicle.state.flight.state.is_landed") > 0.0)
+    }
+
+    /// A missile is on its way, or shots are landing.
+    pub fn under_fire(&self) -> bool {
+        self.shows(Signal::MissileIncoming) || self.num("vehicle.state.annunciators.hit") >= 3.0
     }
 
     pub fn shows(&self, signal: Signal) -> bool {
@@ -168,6 +198,7 @@ impl Ship {
             6 => Mode::Scanning,
             7 => Mode::Mining,
             8 => Mode::Quantum,
+            11 => Mode::Salvage,
             _ => return None,
         })
     }
@@ -311,12 +342,29 @@ mod tests {
     }
 
     #[test]
+    fn an_old_frame_in_a_new_file_is_old() {
+        let at = |ms: u64| {
+            let body = format!(r#"{{"t":1800000000,"header.game_time_unix_ms":{ms},"vehicle.state.class_name":"ARGO_RAFT"}}"#);
+            let path = std::env::temp_dir().join(format!("sc-feed-clock-{ms}.json"));
+            std::fs::write(&path, body).unwrap();
+            read(&path, UNIX_EPOCH + Duration::from_secs(1_800_000_001)).is_some()
+        };
+        assert!(at(1_800_000_000_000));
+        assert!(!at(1_799_999_500_000)); // 8 minutes behind
+    }
+
+    #[test]
     fn no_ship_when_stale_on_foot_or_half_written() {
         let (path, now) = write(r#"{"t":999000,"vehicle.state.class_name":"AEGS_Gladius"}"#);
         assert!(read(&path, now).is_none());
-        let (path, now) = write(r#"{"t":1000002,"actor.state.operator_mode":1}"#);
+        let (path, now) = write(r#"{"t":1000002,"actor.state.locomotion":1}"#);
         assert!(read(&path, now).is_none());
         assert_eq!(look(&path, now), Seen::OnFoot);
+        // The menu, and a passenger's seat.
+        for body in [r#"{"t":1000002,"header.game_time_unix_ms":233008}"#, r#"{"t":1000002,"actor.state.locomotion":3}"#] {
+            let (path, now) = write(body);
+            assert_eq!(look(&path, now), Seen::Nothing);
+        }
         let (path, now) = write(r#"{"t":1000002,"vehicle.state.class_na"#);
         assert!(read(&path, now).is_none());
     }
