@@ -62,7 +62,7 @@ cargo run -p starcitizen -- volume                # list each app's volume (Wind
 ### Spoken alerts
 
 With an `alerts.json` beside `layout.json`, the app watches the same telemetry
-file and asks VoiceAttack to run a command when a missile locks on, a shield
+file and asks VoiceAttack to run a command when a missile locks on or is fired at you, a shield
 face takes a hit or goes down, the hull is damaged, or the shields fill up
 again after one was down. What is said, and how it varies, is up to the command
 in VoiceAttack. It works with no deck plugged in.
@@ -72,6 +72,7 @@ in VoiceAttack. It works with no deck plugged in.
   "voiceattack": "C:\\path\\to\\VoiceAttack.exe",
   "commands": {
     "missile": "Deck alert missile",
+    "missile_lock": "Deck alert missile lock",
     "shield_hit": "Deck alert shield hit",
     "shield_down_left": "Deck alert left shield down",
     "shield_down": "Deck alert shield down",

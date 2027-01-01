@@ -13,7 +13,9 @@ use std::time::{Duration, Instant, SystemTime};
 const SHIELD_HIT: f32 = 0.05;
 const HULL_HIT: f32 = 0.01;
 const DOWN: f32 = 0.02;
-const FULL: f32 = 0.98;
+/// Back up: this much of the most each face held since the shields came on.
+/// With a generator off, the feed's faces never reach 1.
+const FULL: f32 = 0.95;
 /// How long one alert stays quiet after it was spoken.
 const HUSH: Duration = Duration::from_secs(10);
 /// The least time between any two alerts. A missile does not wait for it.
@@ -37,11 +39,14 @@ const SIDES: [(Side, Gauge); 4] = [
 /// Most urgent first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Alert {
+    /// One is on its way.
     Missile,
     HullHit,
     /// None on a ship with a single bubble shield.
     ShieldDown(Option<Side>),
     ShieldHit(Option<Side>),
+    /// Someone has a lock but has not fired.
+    MissileLock,
     ShieldsBack,
 }
 
@@ -54,6 +59,7 @@ impl Alert {
         };
         match self {
             Alert::Missile => vec!["missile".into()],
+            Alert::MissileLock => vec!["missile_lock".into()],
             Alert::HullHit => vec!["hull_hit".into()],
             Alert::ShieldDown(side) => sided("shield_down", side),
             Alert::ShieldHit(side) => sided("shield_hit", side),
@@ -69,7 +75,7 @@ struct Readings {
     shields_on: bool,
     faces: Vec<(Option<Side>, f32)>,
     hull: Option<f32>,
-    missile: bool,
+    missile: Option<Alert>,
 }
 
 impl Readings {
@@ -85,7 +91,7 @@ impl Readings {
             shields_on: ship.shows(Signal::Shields),
             faces,
             hull: ship.gauge(Gauge::Hull),
-            missile: ship.shows(Signal::MissileIncoming),
+            missile: ship.missile().map(|m| if m == feed::Missile::Fired { Alert::Missile } else { Alert::MissileLock }),
         }
     }
 }
@@ -96,6 +102,8 @@ pub struct Watch {
     before: Option<Readings>,
     /// A shield face went down and they have not all filled up since.
     was_down: bool,
+    /// The most each face has held since the shields came on.
+    most: Vec<f32>,
     spoken: HashMap<Alert, Instant>,
     last: Option<Instant>,
 }
@@ -106,12 +114,12 @@ impl Watch {
     pub fn see(&mut self, seen: &Seen, now: Instant) -> Option<Alert> {
         let Seen::Seated(ship) = seen else {
             self.before = None;
-            self.was_down = false;
+            self.forget_shields();
             return None;
         };
         let mut next = Readings::of(ship);
         let Some(before) = self.before.take().filter(|b| b.class_name == next.class_name) else {
-            self.was_down = false;
+            self.forget_shields();
             self.before = Some(next);
             return None;
         };
@@ -135,16 +143,20 @@ impl Watch {
 
     fn changes(&mut self, before: &Readings, next: &mut Readings) -> Vec<Alert> {
         let mut found = Vec::new();
-        if next.missile && !before.missile {
-            found.push(Alert::Missile);
+        if next.missile != before.missile {
+            found.extend(next.missile);
         }
         if let (Some(was), Some(is)) = (before.hull, next.hull.as_mut()) {
             keep_small_losses(was, is, HULL_HIT, || found.push(Alert::HullHit));
         }
         // Shields switched off by hand also read empty; that is no news.
         if !(before.shields_on && next.shields_on) || before.faces.len() != next.faces.len() {
-            self.was_down = false;
+            self.forget_shields();
             return found;
+        }
+        self.most.resize(next.faces.len(), 0.0);
+        for (most, ((_, was), (_, is))) in self.most.iter_mut().zip(before.faces.iter().zip(&next.faces)) {
+            *most = most.max(*was).max(*is);
         }
         let (mut down, mut hit) = (Vec::new(), Vec::new());
         for ((side, is), (_, was)) in next.faces.iter_mut().zip(&before.faces) {
@@ -157,11 +169,18 @@ impl Watch {
         self.was_down |= !down.is_empty();
         found.extend(down);
         found.extend(hit);
-        if self.was_down && !next.faces.is_empty() && next.faces.iter().all(|(_, v)| *v >= FULL) {
+        if self.was_down && !next.faces.is_empty() && next.faces.iter().zip(&self.most).all(|((_, v), most)| *v >= most * FULL) {
             self.was_down = false;
             found.push(Alert::ShieldsBack);
         }
+        // Most urgent first; the order of the list in Alert.
+        found.sort_by_key(|a| NAMES.iter().position(|n| a.names().last().is_some_and(|name| name == n)));
         found
+    }
+
+    fn forget_shields(&mut self) {
+        self.was_down = false;
+        self.most.clear();
     }
 }
 
@@ -185,7 +204,8 @@ pub struct Config {
     pub commands: BTreeMap<String, String>,
 }
 
-const NAMES: [&str; 5] = ["missile", "hull_hit", "shield_down", "shield_hit", "shields_back"];
+/// Most urgent first.
+const NAMES: [&str; 6] = ["missile", "hull_hit", "shield_down", "shield_hit", "missile_lock", "shields_back"];
 
 impl Config {
     pub fn parse(text: &str) -> Result<Self, String> {
@@ -294,6 +314,19 @@ mod tests {
         let locked = ship(json!([0.3]), json!({"vehicle.state.annunciators.misl": 5}));
         let hit = ship(json!([0.4]), json!({}));
         assert_eq!(play(1, &[quiet, hit, locked.clone(), locked]), [Alert::ShieldHit(None), Alert::Missile]);
+    }
+
+    #[test]
+    fn a_lock_is_told_from_a_launch() {
+        let s = |misl: i32| ship(json!([1.0]), json!({"vehicle.state.annunciators.misl": misl}));
+        assert_eq!(play(1, &[s(1), s(6), s(5)]), [Alert::MissileLock, Alert::Missile]);
+    }
+
+    #[test]
+    fn shields_come_back_to_what_one_generator_gives() {
+        let s = |v: f32| ship(json!([v, v]), json!({}));
+        let spoken = play(11, &[s(0.5), s(0.0), s(0.3), s(0.5)]);
+        assert_eq!(spoken, [Alert::ShieldDown(Some(Side::Front)), Alert::ShieldsBack]);
     }
 
     #[test]

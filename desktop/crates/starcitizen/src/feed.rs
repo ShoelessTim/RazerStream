@@ -57,6 +57,15 @@ pub enum Count {
     Noise,
 }
 
+/// The ship's missile warning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Missile {
+    /// A steady light: taken as a lock.
+    Locked,
+    /// A flashing light: taken as one on its way.
+    Fired,
+}
+
 /// Operator modes that can move the deck to a page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -163,6 +172,15 @@ impl Ship {
             Signal::MiningMode => operator == 7,
             // 3 to 6 are the minor and major warnings.
             Signal::MissileIncoming => self.num("vehicle.state.annunciators.misl") >= 3.0,
+        }
+    }
+
+    pub fn missile(&self) -> Option<Missile> {
+        // Cloud Imperium's annunciator states: 3 and 5 flash, 4 and 6 are steady.
+        match self.num("vehicle.state.annunciators.misl") as i64 {
+            3 | 5 => Some(Missile::Fired),
+            4 | 6 => Some(Missile::Locked),
+            _ => None,
         }
     }
 
