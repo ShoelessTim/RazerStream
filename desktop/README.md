@@ -32,7 +32,8 @@ state (gear, lights, VTOL, doors, power, quantum, missile warning) from a
 telemetry file on the same PC. The Targeting page adds live shield bars per
 face, hull health, decoy and noise counts, and the round buttons flash red
 while a missile is locked on. It only changes the screen. It never talks to
-the game and never presses anything on its own.
+the game and never presses anything on its own, apart from asking VoiceAttack
+for a spoken alert if you set one up.
 
 A key that follows the game turns grey when the game says nothing about it: NO
 SHIP when you are out of the seat, NO DATA when the readings are over ten
@@ -49,13 +50,14 @@ The layout's `follow` section turns the page for you:
 | The ship has been down for two seconds | `landed` | Cargo |
 | It has been off the ground for two seconds | `took_off` | Flight |
 | You switch to mining, salvage, missile, scanning or quantum mode | `mining`, `salvage`, `missiles`, `scanning`, `quantum` | Mining and Targeting (the rest are off) |
-| A missile is coming or you are being hit | `under_fire` | Targeting, then back after 15 quiet seconds |
+| A missile is locked or coming, or the shields or hull take a hit | `under_fire` | Targeting, then back after 15 quiet seconds |
 
 Each move happens once, so a page picked with a round button stays, and the
 page never turns within a second and a half of a touch. Leave a name out to
 switch that move off. `guns` exists too, but the game reports it for all normal
 (SCM) flying, so it does not mean a fight. The game does not report targets or
-radar contacts. `under_fire` has not been seen working in the game yet.
+radar contacts. Knocks with the gear down do not count as `under_fire`, which
+has not been seen working in the game yet.
 
 Keys marked `unset` in the layout show dimmed until a key is chosen.
 
@@ -80,6 +82,36 @@ cargo run -p starcitizen -- preview looks.png     # every ship look; no deck nee
 cargo run -p starcitizen -- run                   # drive the deck (Windows sends keys)
 cargo run -p starcitizen -- volume                # list each app's volume (Windows)
 ```
+
+### Spoken alerts
+
+With an `alerts.json` beside `layout.json`, the app watches the same telemetry
+file and asks VoiceAttack to run a command when a missile locks on or is fired at you, a shield
+face takes a hit or goes down, the hull is damaged, or the shields fill up
+again after one was down. What is said is up to the command in VoiceAttack. It works with no deck plugged in.
+
+```json
+{
+  "voiceattack": "C:\\path\\to\\VoiceAttack.exe",
+  "commands": {
+    "missile": ["Deck alert incoming missile", "Deck alert brace for impact"],
+    "missile_lock": "Deck alert missile lock",
+    "shield_hit": "Deck alert shield hit",
+    "shield_down_left": "Deck alert left shield down",
+    "shield_down": "Deck alert shield down",
+    "hull_hit": "Deck alert hull hit",
+    "shields_back": "Deck alert shields back"
+  }
+}
+```
+
+An alert with no command stays silent. Give several commands in a list and the
+app picks one each time, never the same twice running. `shield_hit` and `shield_down` can end
+in `_front`, `_back`, `_left` or `_right`. The same alert stays quiet for ten
+seconds after it is spoken, and alerts come at least three seconds apart; a
+missile does not wait for that. The file is read when the app starts. Try one
+with `rstream-starcitizen alert missile`. Alerts are only as prompt as the
+telemetry file.
 
 Close the Logitech software first: only one program can hold the deck. Not
 built yet: a target-info key (the game's feed does not report targets).

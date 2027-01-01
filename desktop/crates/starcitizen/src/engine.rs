@@ -1,6 +1,7 @@
 //! Turns deck input into key presses and decides what each key shows. It is
 //! one way: game state only ever changes how keys look, never what is sent.
 
+use crate::alerts::{Alert, Watch};
 use crate::draw::LAMP_FULL;
 use crate::feed::Signal;
 use crate::feed::{Mode, Seen, Ship};
@@ -171,6 +172,8 @@ pub struct Engine {
     /// The last time the ship was under fire, and the page to go back to.
     fire_seen: Option<Instant>,
     before_fire: Option<String>,
+    /// Notices hits, for turning the page; it speaks nothing.
+    watch: Watch,
     /// A page the game asked for while a finger was busy.
     wanted: Option<String>,
     last_touch: Option<Instant>,
@@ -225,6 +228,7 @@ impl Engine {
             landing: None,
             fire_seen: None,
             before_fire: None,
+            watch: Watch::default(),
             wanted: None,
             last_touch: None,
             clock: Instant::now(),
@@ -266,11 +270,15 @@ impl Engine {
     /// Takes the latest feed reading.
     pub fn set_seen(&mut self, seen: Seen, now: Instant) {
         self.seen_feed |= seen != Seen::Nothing;
+        let hit = self.watch.see(&seen, now).is_some_and(|a| a != Alert::ShieldsBack);
+        // With the gear down a knock is more likely the landing pad.
+        let fire = matches!(&seen, Seen::Seated(s) if s.under_fire() || hit && !s.shows(Signal::Gear));
         match seen {
             Seen::Seated(ship) => {
                 self.on_foot_since = None;
                 self.ship_seen = Some(now);
                 self.set_ship(Some(ship), now);
+                self.follow_fire(fire, now);
             }
             Seen::OnFoot => {
                 self.set_ship(None, now);
@@ -322,8 +330,7 @@ impl Engine {
                 }
                 self.mode = Some(mode);
             }
-            self.follow_ground(s.landed(), now);
-            self.follow_fire(s.under_fire(), now);
+            self.follow_ground(s.on_ground(), now);
         } else if self.look_seen.is_none_or(|t| now.duration_since(t) > LOOK_LINGERS) {
             self.look = looks::NEUTRAL;
         }
@@ -739,6 +746,7 @@ impl Engine {
             other => (other.cloned(), None),
         };
         let legend = match state {
+            State::Unknown => None,
             State::On => key.legend.clone(),
             _ => key.legend_off.clone().or_else(|| key.legend.clone()),
         };
@@ -1214,6 +1222,7 @@ mod tests {
         e.show_page("Cargo").unwrap();
         let thrust = e.tile(4).unwrap();
         assert_eq!((thrust.state, thrust.detail.as_deref()), (State::Unknown, Some("NO SHIP")));
+        assert_eq!(e.tile(0).unwrap().legend, None); // doors: neither OPEN nor CLOSED
         assert_eq!(e.tile(1).unwrap().state, State::Off);
         // The flashlight is yours, not the ship's.
         e.set_seen(raft(""), at(20));
@@ -1316,6 +1325,22 @@ mod tests {
         e.handle(&Event::Button { id: 9, pressed: true }, &mut n);
         assert_eq!(go(&mut e, 41, fire), "Cargo");
         assert_eq!(go(&mut e, 60, ""), "Cargo");
+    }
+
+    #[test]
+    fn shots_open_targeting_but_a_rough_landing_does_not() {
+        for (gear, page) in [(1, "Targeting"), (3, "Flight")] {
+            let mut e = engine();
+            let t0 = Instant::now();
+            for (s, face) in [(0, 1.0), (1, 0.7)] {
+                let json = format!(
+                    r#"{{"t":1000000,"vehicle.state.class_name":"AEGS_Gladius","vehicle.state.power.shield_generators":true,
+                        "vehicle.state.flight.state.gear":{gear},"vehicle.state.shields.faces":[{face},1.0,1.0,1.0]}}"#
+                );
+                e.set_seen(Seen::Seated(ship(&json).unwrap()), t0 + Duration::from_secs(s));
+            }
+            assert_eq!(e.page(), page);
+        }
     }
 
     #[test]

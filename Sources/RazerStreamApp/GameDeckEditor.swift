@@ -97,6 +97,8 @@ enum GameDeckNames {
         ("seated", "You sit at a ship's controls"), ("on_foot", "You're out of the seat"),
         ("mining", "Mining mode"), ("scanning", "Scan mode"), ("guns", "Guns mode"),
         ("missiles", "Missile mode"), ("flight", "Plain flight"), ("quantum", "Quantum"),
+        ("salvage", "Salvage mode"), ("landed", "The ship lands"), ("took_off", "The ship takes off"),
+        ("under_fire", "You're under fire (goes back after)"),
     ]
     static let keyHelp = "Examples: N, LAlt+N, Num7, F1, Oem5 (backslash), Minus, Insert. Press Record and type the keys instead."
 

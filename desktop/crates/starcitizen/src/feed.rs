@@ -60,6 +60,14 @@ pub enum Count {
     Noise,
 }
 
+/// The ship's missile warning.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Missile {
+    Locked,
+    /// A flashing major warning: taken as one on its way.
+    Fired,
+}
+
 /// Operator modes that can move the deck to a page.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -129,6 +137,12 @@ pub fn read(path: &Path, now: SystemTime) -> Option<Ship> {
 }
 
 impl Ship {
+    #[cfg(test)]
+    pub(crate) fn from_fields(fields: Map<String, Value>) -> Self {
+        let text = |k: &str| fields.get(k).and_then(Value::as_str).unwrap_or_default().to_owned();
+        Self { class_name: text("vehicle.state.class_name"), manufacturer: text("vehicle.state.manufacturer"), fields }
+    }
+
     fn num(&self, key: &str) -> f64 {
         match self.fields.get(key) {
             Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0),
@@ -153,13 +167,13 @@ impl Ship {
         self.num(field) > 0.0
     }
 
-    /// Resting on a surface. None for a vehicle with no flight readings.
-    pub fn landed(&self) -> Option<bool> {
+    /// The same as `landed`, or None for a vehicle with no flight readings.
+    pub fn on_ground(&self) -> Option<bool> {
         let flies = self.fields.keys().any(|k| k.starts_with("vehicle.state.flight."));
-        flies.then(|| self.num("vehicle.state.flight.state.is_landed") > 0.0)
+        flies.then(|| self.landed())
     }
 
-    /// A missile is on its way, or shots are landing.
+    /// The ship's own warning panel says a missile or shots are coming.
     pub fn under_fire(&self) -> bool {
         self.shows(Signal::MissileIncoming) || self.num("vehicle.state.annunciators.hit") >= 3.0
     }
@@ -187,6 +201,20 @@ impl Ship {
             Signal::MiningMode => operator == 7,
             // 3 to 6 are the minor and major warnings.
             Signal::MissileIncoming => self.num("vehicle.state.annunciators.misl") >= 3.0,
+        }
+    }
+
+    pub fn landed(&self) -> bool {
+        self.num("vehicle.state.flight.state.is_landed") > 0.0
+    }
+
+    pub fn missile(&self) -> Option<Missile> {
+        // Cloud Imperium's annunciator states: 3 and 4 are minor, 5 and 6
+        // major; 3 and 5 flash.
+        match self.num("vehicle.state.annunciators.misl") as i64 {
+            5 => Some(Missile::Fired),
+            3 | 4 | 6 => Some(Missile::Locked),
+            _ => None,
         }
     }
 
@@ -228,7 +256,7 @@ impl Ship {
     }
 
     /// Shield faces arrive as one number, a list, or packed floats in hex.
-    fn faces(&self) -> Vec<f32> {
+    pub(crate) fn faces(&self) -> Vec<f32> {
         match self.fields.get("vehicle.state.shields.faces") {
             Some(Value::Number(n)) => vec![n.as_f64().unwrap_or(0.0) as f32],
             Some(Value::Array(a)) => a.iter().filter_map(Value::as_f64).map(|v| v as f32).collect(),
