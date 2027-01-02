@@ -1,0 +1,10 @@
+[package]
+name = "deck"
+description = "Talks to the Razer Stream Controller on Windows, macOS and Linux"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serialport = { version = "4", default-features = false, features = ["usbportinfo-interface"] }

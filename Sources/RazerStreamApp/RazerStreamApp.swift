@@ -106,6 +106,12 @@ struct RazerStreamApp: App {
                 .keyboardShortcut("t", modifiers: .command)
                 .disabled(!deviceManager.connected)
 
+                Button("Game Deck Editor…") {
+                    openWindow(id: "gamedeck")
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+                .keyboardShortcut("g", modifiers: [.command, .shift])
+
                 Button("Add OBS Page") {
                     store.addOBSPage()
                     deviceManager.pushCurrentPage()
@@ -122,6 +128,12 @@ struct RazerStreamApp: App {
                 Button("RazerStream Help") { openWindow(id: "help") }
                     .keyboardShortcut("?", modifiers: .command)
             }
+        }
+
+        Window("Game Deck", id: "gamedeck") {
+            GameDeckEditor()
+                .environmentObject(packManager)
+                .preferredColorScheme(colorScheme)
         }
 
         Window("RazerStream Help", id: "help") {
