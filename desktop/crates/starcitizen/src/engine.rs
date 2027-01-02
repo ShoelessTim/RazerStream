@@ -97,6 +97,17 @@ pub struct TileView {
     pub flash: bool,
 }
 
+/// A block of keys drawn as one picture.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PanelView {
+    /// Column, row, width and height, in keys.
+    pub rect: (usize, usize, usize, usize),
+    pub title: String,
+    /// Seconds left, while counting down.
+    pub seconds: Option<u32>,
+    pub look: Look,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct StripView {
     pub labels: [Option<String>; 3],
@@ -781,6 +792,13 @@ impl Engine {
             glow: 0,
             flash: matches!(key.pulse, Some(Pulse::Glow { flash: true, .. })),
         })
+    }
+
+    /// The page's big block, if it has one.
+    pub fn panel(&self) -> Option<PanelView> {
+        let panel = self.layout.pages[&self.page].panel.as_ref()?;
+        let seconds = panel.seconds.as_deref().and_then(|f| self.ship.as_ref()?.seconds(f));
+        Some(PanelView { rect: panel.rect(), title: panel.title.clone(), seconds, look: self.look })
     }
 
     pub fn strip(&self, right: bool) -> StripView {

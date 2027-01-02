@@ -1,6 +1,6 @@
 //! Pictures of keys and dial labels in a ship maker's look.
 
-use crate::engine::{State, StripView, TileView};
+use crate::engine::{PanelView, State, StripView, TileView};
 use crate::icons;
 use crate::looks::{Frame, Look};
 use embedded_graphics::{
@@ -629,6 +629,35 @@ fn write_line(pic: &mut Picture, text: &str, color: [u8; 3], font: &fontdue::Fon
         }
         x += m.advance_width;
     }
+}
+
+/// A block of keys as one picture: its title, and a big countdown while
+/// there is one.
+pub fn panel(view: &PanelView, fonts: &mut Fonts) -> Picture {
+    let look = view.look;
+    let (_, _, w, h) = view.rect;
+    let (width, height) = (w * 90, h * 90);
+    let mut pic = Picture::new(width, height, [0; 3]);
+    let live = view.seconds.is_some();
+    let edge = mix(look.back, look.frame_color, if live { 1.0 } else { 0.28 });
+    for y in 3..height - 3 {
+        for x in 3..width - 3 {
+            let border = x < 5 || y < 5 || x >= width - 5 || y >= height - 5;
+            pic.pixels[y * width + x] = if border { edge } else { look.back };
+        }
+    }
+    let centre = (width / 2) as i32;
+    let title = if live { look.value } else { mix(look.back, look.value, 0.5) };
+    label(&mut pic, &view.title, title, fonts.get(&look), centre, 10..40, 20.0);
+    if let Some(s) = view.seconds {
+        let time = if s >= 3600 {
+            format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+        } else {
+            format!("{}:{:02}", s / 60, s % 60)
+        };
+        label(&mut pic, &time, look.value, fonts.get(&look), centre, 44..height as i32 - 12, 96.0);
+    }
+    pic
 }
 
 /// Centred text that wraps to two lines and shrinks to fit.

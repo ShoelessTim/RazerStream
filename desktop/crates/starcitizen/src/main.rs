@@ -1,6 +1,6 @@
 use deck::{Command, Deck, Event, TILE_COUNT};
 use starcitizen::draw::{self, Fonts, Picture};
-use starcitizen::engine::{Engine, Presses, State, StripView, TileView};
+use starcitizen::engine::{Engine, PanelView, Presses, State, StripView, TileView};
 use starcitizen::layout::Layout;
 use starcitizen::looks::{self, MAKERS};
 use starcitizen::{alerts, feed, output::System, pages::Pages, volume};
@@ -237,6 +237,7 @@ struct Shown {
     tiles: Vec<Option<TileView>>,
     strips: Vec<StripView>,
     lights: Vec<(u8, [u8; 3])>,
+    panel: Option<PanelView>,
 }
 
 fn drive<P: std::io::Read + std::io::Write>(
@@ -305,12 +306,32 @@ fn drive<P: std::io::Read + std::io::Write>(
                 .collect(),
             strips: vec![engine.strip(false), engine.strip(true)],
             lights: engine.button_lights(started.elapsed().as_millis() / 400 % 2 == 0),
+            panel: engine.panel(),
+        };
+        // A panel that appears, moves or goes redraws every key, so nothing
+        // of the old picture is left behind.
+        let block = |p: &Option<PanelView>| p.as_ref().map(|p| p.rect);
+        let reshaped = block(&shown.panel) != block(&now.panel);
+        let under = |i: usize| {
+            now.panel.as_ref().is_some_and(|p| {
+                let (x, y, w, h) = p.rect;
+                (x..x + w).contains(&(i % 4)) && (y..y + h).contains(&(i / 4))
+            })
         };
         for (i, tile) in now.tiles.iter().enumerate() {
-            if first || shown.tiles[i] != *tile {
+            if under(i) {
+                continue;
+            }
+            if first || reshaped || shown.tiles[i] != *tile {
                 let pic = tile.as_ref().map_or_else(|| Picture::new(90, 90, [0; 3]), |t| draw::tile(t, &mut fonts));
                 deck.send(&Command::TileImage { tile: i, rgb565: pic.rgb565() })?;
             }
+        }
+        if let Some(panel) = now.panel.as_ref().filter(|p| first || reshaped || shown.panel.as_ref() != Some(p)) {
+            let pic = draw::panel(panel, &mut fonts);
+            let (x, y, _, _) = panel.rect;
+            let (width, height) = (pic.width, pic.height);
+            deck.send(&Command::Image { x: 60 + x * 90, y: y * 90, width, height, rgb565: pic.rgb565() })?;
         }
         for (side, strip) in now.strips.iter().enumerate() {
             if first || shown.strips.get(side) != Some(strip) {
@@ -371,6 +392,12 @@ fn preview(layout: Layout, png: &str, page: Option<String>) -> Result<(), Box<dy
             };
             view.lamp = if matches!(view.state, State::On | State::Warning) { draw::LAMP_FULL } else { 0 };
             screen.paste(&draw::tile(&view, &mut fonts), 60 + i % 4 * 90, i / 4 * 90);
+        }
+        if let Some(mut panel) = engine.panel() {
+            panel.look = *look;
+            panel.seconds = panel.seconds.or(Some(754));
+            let (x, y, _, _) = panel.rect;
+            screen.paste(&draw::panel(&panel, &mut fonts), 60 + x * 90, y * 90);
         }
         for (side, x) in [(false, 0), (true, 420)] {
             let mut strip = engine.strip(side);

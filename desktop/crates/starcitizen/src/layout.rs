@@ -29,6 +29,38 @@ pub struct Layout {
 pub struct Page {
     pub keys: [Option<Key>; 12],
     pub dials: [Option<Dial>; 3],
+    /// One big picture across a block of empty keys.
+    #[serde(default)]
+    pub panel: Option<Panel>,
+}
+
+/// A block of keys drawn as one, such as a quantum countdown. Touching it
+/// does nothing.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Panel {
+    /// Opposite corners of the block, as key numbers 1 to 12.
+    pub from: usize,
+    pub to: usize,
+    pub title: String,
+    /// A feed field holding seconds left. While it is above zero the panel
+    /// counts it down; otherwise it shows only its title.
+    pub seconds: Option<String>,
+}
+
+impl Panel {
+    /// Column, row, width and height, in keys.
+    pub fn rect(&self) -> (usize, usize, usize, usize) {
+        let (a, b) = (self.from.saturating_sub(1), self.to.saturating_sub(1));
+        let (left, right) = ((a % 4).min(b % 4), (a % 4).max(b % 4));
+        let (top, bottom) = ((a / 4).min(b / 4), (a / 4).max(b / 4));
+        (left, top, right - left + 1, bottom - top + 1)
+    }
+
+    /// Whether key `index` (0 to 11) lies under the panel.
+    pub fn covers(&self, index: usize) -> bool {
+        let (x, y, w, h) = self.rect();
+        (x..x + w).contains(&(index % 4)) && (y..y + h).contains(&(index / 4))
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -164,6 +196,15 @@ impl Layout {
             }
             page(p)?;
         }
+        for (name, p) in &self.pages {
+            let Some(panel) = &p.panel else { continue };
+            if !(1..=12).contains(&panel.from) || !(1..=12).contains(&panel.to) {
+                return Err(format!("{name}: a panel's corners must be keys 1 to 12"));
+            }
+            if (0..12).any(|i| panel.covers(i) && p.keys[i].is_some()) {
+                return Err(format!("{name}: the panel covers a key that is in use"));
+            }
+        }
         for key in self.pages.values().flat_map(|p| p.keys.iter().flatten()) {
             let named = key.icon.as_ref().filter(|i| !is_picture(i));
             if let Some(icon) = named.filter(|i| crate::icons::find(i).is_none()) {
@@ -262,5 +303,33 @@ mod tests {
         let both = good.replace("\"other\":", "\"press\": { \"do\": \"tap\", \"keys\": \"N\" }, \"other\":");
         assert_ne!(both, good);
         assert!(Layout::parse(&both).is_err());
+    }
+
+    /// Tim's Travel page: five keys down the left and along the bottom, and a
+    /// quantum countdown across the top right three by two.
+    pub fn with_travel_page(json: &str) -> String {
+        let mut v: serde_json::Value = serde_json::from_str(json).unwrap();
+        let key = |keys: &str| serde_json::json!({ "label": keys, "do": "hold", "keys": keys });
+        v["pages"]["Travel"] = serde_json::json!({
+            "keys": [key("F1"), null, null, null, key("F2"), null, null, null, key("I"), key("Y"), null, null],
+            "dials": [null, null, null],
+            "panel": { "from": 2, "to": 8, "title": "QUANTUM", "seconds": "vehicle.quantum.seconds_left" }
+        });
+        v.to_string()
+    }
+
+    #[test]
+    fn a_panel_covers_its_block() {
+        let l = Layout::parse(&with_travel_page(include_str!("../layouts/tim.json"))).unwrap();
+        let panel = l.pages["Travel"].panel.as_ref().unwrap();
+        assert_eq!(panel.rect(), (1, 0, 3, 2));
+        let covered: Vec<usize> = (0..12).filter(|&i| panel.covers(i)).collect();
+        assert_eq!(covered, [1, 2, 3, 5, 6, 7]);
+    }
+
+    #[test]
+    fn a_panel_may_not_hide_a_key() {
+        let json = with_travel_page(include_str!("../layouts/tim.json")).replace("\"to\":8", "\"to\":9");
+        assert!(Layout::parse(&json).unwrap_err().contains("covers a key"));
     }
 }

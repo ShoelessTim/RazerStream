@@ -143,6 +143,12 @@ impl Ship {
         Self { class_name: text("vehicle.state.class_name"), manufacturer: text("vehicle.state.manufacturer"), fields }
     }
 
+    /// Whole seconds in a feed field, when above zero.
+    pub fn seconds(&self, key: &str) -> Option<u32> {
+        let s = self.num(key);
+        (s >= 1.0).then(|| s.min(f64::from(u32::MAX)) as u32)
+    }
+
     fn num(&self, key: &str) -> f64 {
         match self.fields.get(key) {
             Some(Value::Number(n)) => n.as_f64().unwrap_or(0.0),
